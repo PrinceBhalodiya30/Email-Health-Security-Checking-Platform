@@ -1,0 +1,63 @@
+'use client';
+
+import { useMutation, useQuery } from '@tanstack/react-query';
+import {
+  fetchPublicScanReport,
+  fetchPublicScanStatus,
+  revokePublicScanAccess,
+  submitPublicScan,
+} from '@/features/scanner/api/public-scan.api';
+import {
+  removeScanToken,
+  saveScanToken,
+} from '@/lib/auth/scan-token-store';
+
+export function useCreatePublicScanMutation() {
+  return useMutation({
+    mutationFn: submitPublicScan,
+    onSuccess: (data) => {
+      saveScanToken(data.scanId, data.accessToken);
+    },
+  });
+}
+
+export function usePublicScanStatusQuery(
+  scanId: string,
+  scanToken: string | null,
+) {
+  return useQuery({
+    queryKey: ['public-scan-status', scanId],
+    queryFn: () => fetchPublicScanStatus(scanId, scanToken ?? ''),
+    enabled: Boolean(scanId && scanToken),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      if (status === 'QUEUED' || status === 'RUNNING') {
+        return 2_000;
+      }
+      return false;
+    },
+  });
+}
+
+export function usePublicScanReportQuery(
+  scanId: string,
+  scanToken: string | null,
+) {
+  return useQuery({
+    queryKey: ['public-scan-report', scanId],
+    queryFn: () => fetchPublicScanReport(scanId, scanToken ?? ''),
+    enabled: Boolean(scanId && scanToken),
+  });
+}
+
+export function useRevokePublicScanMutation(
+  scanId: string,
+  scanToken: string | null,
+) {
+  return useMutation({
+    mutationFn: () => revokePublicScanAccess(scanId, scanToken ?? ''),
+    onSuccess: () => {
+      removeScanToken(scanId);
+    },
+  });
+}

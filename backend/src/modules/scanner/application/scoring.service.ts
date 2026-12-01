@@ -126,17 +126,16 @@ export class ScoringService {
           securityEarned += score;
           securityMax += weight.maxScore;
         }
-      } else {
+      } else if (result.logicalStatus === 'NOT_ASSESSED') {
         const reason = result.errorReason ?? result.explanation;
-        if (result.logicalStatus === 'NOT_ASSESSED') {
-          notAssessedCount += 1;
-          limitations.push(`${result.checkType} was not assessed (${reason})`);
-        } else {
-          errorCount += 1;
-          limitations.push(
-            `${result.checkType} encountered a technical error (${reason})`,
-          );
-        }
+        notAssessedCount += 1;
+        limitations.push(`${result.checkType} was not assessed (${reason})`);
+      } else if (result.logicalStatus === 'ERROR') {
+        const reason = result.errorReason ?? result.explanation;
+        errorCount += 1;
+        limitations.push(
+          `${result.checkType} encountered a technical error (${reason})`,
+        );
       }
 
       perCheckScores.push({
@@ -177,6 +176,11 @@ export class ScoringService {
       scoreTotal,
     );
 
+    const assessmentCoveragePercent =
+      results.length > 0
+        ? Math.round((assessedCount / results.length) * 100)
+        : 0;
+
     return {
       rulesVersion,
       calculatedAt: now,
@@ -187,6 +191,7 @@ export class ScoringService {
       finalScanStatus,
       assessedCount,
       totalChecksCount: results.length,
+      assessmentCoveragePercent,
       notAssessedCount,
       errorCount,
       limitations,

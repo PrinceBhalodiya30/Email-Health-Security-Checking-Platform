@@ -83,11 +83,13 @@ export class MtaStsChecker implements DomainChecker {
       });
 
       if (response.statusCode !== 200) {
+        const isConfirmedMissing =
+          response.statusCode === 404 || response.statusCode === 410;
         return {
           checkType: this.checkType,
           category: 'DELIVERY',
-          logicalStatus: 'FAIL',
-          severity: 'MEDIUM',
+          logicalStatus: isConfirmedMissing ? 'FAIL' : 'ERROR',
+          severity: isConfirmedMissing ? 'MEDIUM' : 'LOW',
           observedValue: dnsTxt,
           expectedCondition: 'HTTPS MTA-STS policy file returning HTTP 200',
           evidence: {
@@ -98,8 +100,12 @@ export class MtaStsChecker implements DomainChecker {
           },
           source: 'mta-sts-https',
           observedAt,
-          explanation: `MTA-STS DNS record exists, but fetching ${policyUrl} returned HTTP ${response.statusCode}.`,
-          recommendationCode: 'FIX_MTA_STS_POLICY_HOST',
+          explanation: isConfirmedMissing
+            ? `MTA-STS DNS record exists, but fetching ${policyUrl} returned HTTP ${response.statusCode} (policy not found).`
+            : `MTA-STS DNS record exists, but fetching ${policyUrl} returned HTTP ${response.statusCode}; policy validity could not be confirmed.`,
+          recommendationCode: isConfirmedMissing
+            ? 'FIX_MTA_STS_POLICY_HOST'
+            : null,
           errorReason: `HTTP ${response.statusCode}`,
           checkerVersion: DOMAIN_CHECKER_VERSION,
           dnsRecords: [
@@ -119,6 +125,7 @@ export class MtaStsChecker implements DomainChecker {
         policy.version === 'STSv1' &&
         (policy.mode === 'enforce' || policy.mode === 'testing') &&
         policy.mx.length > 0 &&
+        policy.mx.every((pattern) => this.isValidMxPattern(pattern)) &&
         policy.maxAge !== null;
 
       if (!valid) {
@@ -179,18 +186,26 @@ export class MtaStsChecker implements DomainChecker {
     } catch (error) {
       const reason =
         error instanceof Error ? error.message : 'Policy retrieval failed';
+      const isConfirmedNxdomain =
+        isDnsNotFoundError(error) ||
+        /\b(ENOTFOUND|NXDOMAIN)\b/i.test(reason) ||
+        reason.toLowerCase().includes('did not resolve');
       return {
         checkType: this.checkType,
         category: 'DELIVERY',
-        logicalStatus: 'FAIL',
-        severity: 'MEDIUM',
+        logicalStatus: isConfirmedNxdomain ? 'FAIL' : 'ERROR',
+        severity: isConfirmedNxdomain ? 'MEDIUM' : 'LOW',
         observedValue: dnsTxt,
         expectedCondition: 'Reachable HTTPS MTA-STS policy file',
         evidence: { dnsTxt, policyUrl, policyFetched: false, error: reason },
         source: 'mta-sts-https',
         observedAt,
-        explanation: `MTA-STS DNS record exists, but policy file retrieval failed: ${reason}`,
-        recommendationCode: 'FIX_MTA_STS_POLICY_HOST',
+        explanation: isConfirmedNxdomain
+          ? `MTA-STS DNS record exists, but policy host did not resolve: ${reason}`
+          : `MTA-STS DNS record exists, but policy file retrieval failed due to a transient or network error: ${reason}`,
+        recommendationCode: isConfirmedNxdomain
+          ? 'FIX_MTA_STS_POLICY_HOST'
+          : null,
         errorReason: reason,
         checkerVersion: DOMAIN_CHECKER_VERSION,
         dnsRecords: [
@@ -204,6 +219,10 @@ export class MtaStsChecker implements DomainChecker {
         ],
       };
     }
+  }
+
+  private isValidMxPattern(pattern: string): boolean {
+    return /^(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(pattern);
   }
 
   private parsePolicy(body: string): {

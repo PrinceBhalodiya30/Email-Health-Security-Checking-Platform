@@ -32,6 +32,7 @@ import {
   GetPublicScanStatusUseCase,
   PublicScanStatusView,
 } from '../application/get-public-scan-status.use-case';
+import { RevokePublicScanAccessUseCase } from '../application/revoke-public-scan-access.use-case';
 import { PublicScanReportView } from '../domain/public-scan.entity';
 import {
   CaptchaChallengeRequiredError,
@@ -49,6 +50,7 @@ export class PublicScansController {
     private readonly createPublicScanUseCase: CreatePublicScanUseCase,
     private readonly getPublicScanStatusUseCase: GetPublicScanStatusUseCase,
     private readonly getPublicScanReportUseCase: GetPublicScanReportUseCase,
+    private readonly revokePublicScanAccessUseCase: RevokePublicScanAccessUseCase,
   ) {}
 
   @Post()
@@ -137,6 +139,32 @@ export class PublicScansController {
       }
       if (error instanceof ScanReportNotReadyError) {
         throw new ConflictException(error.message);
+      }
+      throw error;
+    }
+  }
+
+  @Post(':scanId/revoke')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Revoke capability token for a public scan report' })
+  @ApiHeader({
+    name: 'x-scan-token',
+    required: true,
+    description: 'Capability token returned when creating the public scan',
+  })
+  @ApiOkResponse({ description: 'Public scan capability token revoked' })
+  async revokeScanAccess(
+    @Param('scanId') scanId: string,
+    @Headers('x-scan-token') scanToken: string | undefined,
+  ): Promise<{ revoked: true }> {
+    try {
+      return await this.revokePublicScanAccessUseCase.execute(
+        scanId,
+        scanToken,
+      );
+    } catch (error) {
+      if (error instanceof ScanAccessDeniedError) {
+        throw new ForbiddenException(error.message);
       }
       throw error;
     }

@@ -84,6 +84,7 @@ export interface NormalizedScoreReport {
   finalScanStatus: 'COMPLETE' | 'PARTIAL' | 'FAILED';
   assessedCount: number;
   totalChecksCount: number;
+  assessmentCoveragePercent: number;
   notAssessedCount: number;
   errorCount: number;
   limitations: string[];

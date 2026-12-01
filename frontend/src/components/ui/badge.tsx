@@ -1,0 +1,93 @@
+import { cn } from '@/lib/utils/cn';
+
+const STATUS_STYLE: Record<
+  string,
+  { container: string; dot: string; label: string }
+> = {
+  PASS: {
+    container: 'bg-pass-container text-on-pass-container',
+    dot: 'bg-pass',
+    label: 'PASS',
+  },
+  COMPLETE: {
+    container: 'bg-pass-container text-on-pass-container',
+    dot: 'bg-pass',
+    label: 'COMPLETE',
+  },
+  WARN: {
+    container: 'bg-warn-container text-on-warn-container',
+    dot: 'bg-warn',
+    label: 'WARN',
+  },
+  PARTIAL: {
+    container: 'bg-warn-container text-on-warn-container',
+    dot: 'bg-warn',
+    label: 'PARTIAL',
+  },
+  FAIL: {
+    container: 'bg-error-container text-on-error-container',
+    dot: 'bg-error',
+    label: 'FAIL',
+  },
+  FAILED: {
+    container: 'bg-error-container text-on-error-container',
+    dot: 'bg-error',
+    label: 'FAILED',
+  },
+  ERROR: {
+    container: 'bg-error-container text-on-error-container',
+    dot: 'bg-error',
+    label: 'ERROR',
+  },
+  SKIPPED: {
+    container: 'bg-unassessed-container text-on-unassessed-container',
+    dot: 'bg-unassessed',
+    label: 'NOT ASSESSED',
+  },
+  NOT_ASSESSED: {
+    container: 'bg-unassessed-container text-on-unassessed-container',
+    dot: 'bg-unassessed',
+    label: 'NOT ASSESSED',
+  },
+  QUEUED: {
+    container: 'bg-primary-container text-on-primary-container',
+    dot: 'bg-primary',
+    label: 'QUEUED',
+  },
+  RUNNING: {
+    container: 'bg-primary-container text-on-primary-container',
+    dot: 'bg-primary',
+    label: 'RUNNING',
+  },
+};
+
+export function StatusBadge({
+  status,
+  className,
+}: Readonly<{
+  status: string;
+  className?: string;
+}>) {
+  const normalized = status.toUpperCase();
+  const style = STATUS_STYLE[normalized] ?? {
+    container: 'bg-unassessed-container text-on-unassessed-container',
+    dot: 'bg-unassessed',
+    label: normalized,
+  };
+
+  return (
+    <output
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-[0.3px] whitespace-nowrap',
+        style.container,
+        className,
+      )}
+    >
+      <span
+        className={cn('h-1.5 w-1.5 rounded-full', style.dot)}
+        aria-hidden="true"
+      />
+      <span>{style.label}</span>
+    </output>
+  );
+}

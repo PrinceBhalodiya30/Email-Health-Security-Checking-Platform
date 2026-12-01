@@ -7,6 +7,7 @@ import {
   PublicScanWithReportData,
 } from '../domain/public-scan.repository.port';
 import {
+  mapPrismaFindingToDomain,
   mapPrismaScanCheckToDomain,
   mapPrismaScanToDomain,
 } from './public-scan.prisma-mapper';
@@ -53,6 +54,14 @@ export class PrismaPublicScanRepository implements PublicScanRepositoryPort {
         scan_checks: {
           orderBy: { check_type: 'asc' },
         },
+        findings: {
+          orderBy: { created_at: 'asc' },
+          include: {
+            scan_checks: {
+              select: { check_type: true },
+            },
+          },
+        },
       },
     });
 
@@ -69,8 +78,16 @@ export class PrismaPublicScanRepository implements PublicScanRepositoryPort {
     return {
       scan: mapPrismaScanToDomain(row),
       checks: row.scan_checks.map(mapPrismaScanCheckToDomain),
+      findings: row.findings.map(mapPrismaFindingToDomain),
       summary,
     };
+  }
+
+  async revokeAccessToken(scanId: string): Promise<void> {
+    await this.prisma.scans.updateMany({
+      where: { id: scanId, access_revoked_at: null },
+      data: { access_revoked_at: new Date() },
+    });
   }
 
   async countActiveAnonymousScansByIpHash(ipHash: string): Promise<number> {

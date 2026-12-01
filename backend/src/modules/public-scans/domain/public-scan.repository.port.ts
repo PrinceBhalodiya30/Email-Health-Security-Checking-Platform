@@ -1,5 +1,6 @@
 import {
   PublicScanCheckView,
+  PublicScanFindingView,
   PublicScanRecord,
   PublicScanStatus,
 } from './public-scan.entity';
@@ -17,6 +18,7 @@ export interface CreateAnonymousScanInput {
 export interface PublicScanWithReportData {
   scan: PublicScanRecord;
   checks: PublicScanCheckView[];
+  findings: PublicScanFindingView[];
   summary: Record<string, unknown> | null;
 }
 
@@ -39,6 +41,7 @@ export interface PublicScanRepositoryPort {
     expectedStartedAt: Date,
   ): Promise<boolean>;
   recoverStaleScans(staleMinutes: number, batchSize: number): Promise<number>;
+  revokeAccessToken?(scanId: string): Promise<void>;
   updateStatus?(scanId: string, status: PublicScanStatus): Promise<void>;
   deleteExpiredAnonymousScans(batchSize: number): Promise<number>;
 }

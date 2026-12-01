@@ -1,4 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { BasicRecommendationEngine } from '../../remediation/application/basic-recommendation.engine';
 import {
   assertValidPublicScanAccess,
   PublicScanReportView,
@@ -12,10 +13,16 @@ import { PublicScanReportResponseDto } from '../presentation/dto/public-scan-res
 
 @Injectable()
 export class GetPublicScanReportUseCase {
+  private readonly recommendationEngine: BasicRecommendationEngine;
+
   constructor(
     @Inject(PUBLIC_SCAN_REPOSITORY)
     private readonly scanRepository: PublicScanRepositoryPort,
-  ) {}
+    @Optional() recommendationEngine?: BasicRecommendationEngine,
+  ) {
+    this.recommendationEngine =
+      recommendationEngine ?? new BasicRecommendationEngine();
+  }
 
   async execute(
     scanId: string,
@@ -31,9 +38,25 @@ export class GetPublicScanReportUseCase {
       throw new ScanReportNotReadyError(verified.status);
     }
 
+    const checks = record ? record.checks : [];
+    const findings = record ? record.findings : [];
+    const recommendations = this.recommendationEngine.generate(
+      checks.map((c) => ({
+        checkType: c.checkType,
+        status: c.status,
+        summary: c.summary,
+        observedValue: c.observedValue,
+        recommendationCode: c.recommendationCode,
+        evidence: c.evidenceSummary,
+      })),
+      findings,
+    );
+
     return PublicScanReportResponseDto.fromDomain(
       verified,
-      record ? record.checks : [],
+      checks,
+      findings,
+      recommendations,
       record ? record.summary : null,
     );
   }

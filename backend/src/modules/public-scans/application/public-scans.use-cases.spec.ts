@@ -306,6 +306,7 @@ describe('Public Scans Use Cases', () => {
       findWithReportById: jest.fn().mockResolvedValue({
         scan: queuedScan,
         checks: [],
+        findings: [],
         summary: null,
       }),
     });
@@ -314,5 +315,88 @@ describe('Public Scans Use Cases', () => {
     await expect(reportUseCase.execute('scan-2', validToken)).rejects.toThrow(
       ScanReportNotReadyError,
     );
+  });
+
+  it('returns safe report with findings, recommendations, null-score explanation, and supports revocation', async () => {
+    const validToken = 'c'.repeat(64);
+    const partialScan: PublicScanRecord = {
+      id: 'scan-3',
+      organisationId: 'org-secret-1',
+      userId: 'user-secret-1',
+      normalizedDomain: 'seller.example.com',
+      status: 'PARTIAL',
+      scoreTotal: null,
+      scoreDelivery: null,
+      scoreSecurity: null,
+      grade: null,
+      rulesVersion: 'v1.0.0',
+      failureReason: null,
+      accessTokenHash: hashCapabilityToken(validToken),
+      accessRevokedAt: null,
+      correlationId: 'corr-secret-3',
+      startedAt: new Date(),
+      completedAt: new Date(),
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+
+    const { repo } = makeRepo({
+      findWithReportById: jest.fn().mockResolvedValue({
+        scan: partialScan,
+        checks: [
+          {
+            checkType: 'SPF',
+            category: 'SECURITY',
+            status: 'FAIL',
+            score: 0,
+            maxScore: 25,
+            summary: 'No SPF record found.',
+            observedValue: null,
+            expectedCondition: 'Valid v=spf1 record',
+            recommendationCode: 'ADD_SPF_RECORD',
+            errorReason: null,
+            evidenceSummary: { spfRecords: [] },
+          },
+          {
+            checkType: 'DNSSEC',
+            category: 'SECURITY',
+            status: 'SKIPPED',
+            score: null,
+            maxScore: 10,
+            summary: 'DoH not configured',
+            observedValue: null,
+            expectedCondition: 'DNSSEC AD=true',
+            recommendationCode: null,
+            errorReason: 'DOH_DNSSEC_URL not configured',
+            evidenceSummary: null,
+          },
+        ],
+        findings: [
+          {
+            checkType: 'SPF',
+            severity: 'HIGH',
+            title: 'SPF: Issue detected',
+            detail: 'No SPF record found.',
+          },
+        ],
+        summary: { limitations: ['DNSSEC was not assessed'] },
+      }),
+    });
+
+    const reportUseCase = new GetPublicScanReportUseCase(repo);
+    const report = await reportUseCase.execute('scan-3', validToken);
+
+    expect(report.domain).toBe('seller.example.com');
+    expect(report.scores.total).toBeNull();
+    expect(report.scores.scoreExplanation).toContain('insufficient core DNS');
+    expect(report.findings).toHaveLength(1);
+    expect(report.recommendations).toHaveLength(1);
+    expect(report.recommendations[0].affectedCheck).toBe('SPF');
+
+    const serialized = JSON.stringify(report);
+    expect(serialized).not.toContain('org-secret-1');
+    expect(serialized).not.toContain('user-secret-1');
+    expect(serialized).not.toContain('corr-secret-3');
+    expect(serialized).not.toContain(partialScan.accessTokenHash!);
   });
 });

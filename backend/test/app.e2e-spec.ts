@@ -72,7 +72,16 @@ describe('API Process (e2e)', () => {
     ),
     findWithReportById: jest.fn((scanId: string) => {
       const scan = inMemoryScans.get(scanId);
-      return Promise.resolve(scan ? { scan, checks: [], summary: null } : null);
+      return Promise.resolve(
+        scan ? { scan, checks: [], findings: [], summary: null } : null,
+      );
+    }),
+    revokeAccessToken: jest.fn((scanId: string) => {
+      const scan = inMemoryScans.get(scanId);
+      if (scan) {
+        scan.accessRevokedAt = new Date();
+      }
+      return Promise.resolve();
     }),
     countActiveAnonymousScansByIpHash: jest.fn(() => Promise.resolve(0)),
     markFailed: jest.fn(() => Promise.resolve()),
@@ -286,5 +295,16 @@ describe('API Process (e2e)', () => {
     expect(reportBody.status).toBe('PARTIAL');
     expect(reportBody.organisationId).toBeUndefined();
     expect(reportBody.accessTokenHash).toBeUndefined();
+
+    // Revoke capability token and verify subsequent access is denied (403)
+    await request(app.getHttpServer())
+      .post(`/api/public/scans/${created.scanId}/revoke`)
+      .set('x-scan-token', created.accessToken)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .get(`/api/public/scans/${created.scanId}/report`)
+      .set('x-scan-token', created.accessToken)
+      .expect(403);
   });
 });

@@ -1,0 +1,94 @@
+export type PublicScanStatus =
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'COMPLETE'
+  | 'PARTIAL'
+  | 'FAILED';
+
+export interface CreatePublicScanResponse {
+  scanId: string;
+  domain: string;
+  status: PublicScanStatus;
+  accessToken: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface PublicScanStatusResponse {
+  scanId: string;
+  domain: string;
+  status: PublicScanStatus;
+  progressPercent: number;
+  requestedAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  expiresAt: string | null;
+  failureReason: string | null;
+}
+
+export interface PublicScanScores {
+  total: number | null;
+  delivery: number | null;
+  security: number | null;
+  grade: string | null;
+  scoreExplanation: string | null;
+}
+
+export interface PublicScanCheck {
+  checkType: string;
+  category: string;
+  status: string;
+  score: number | null;
+  maxScore: number | null;
+  summary: string | null;
+  observedValue: string | null;
+  expectedCondition: string | null;
+  recommendationCode: string | null;
+  errorReason: string | null;
+  evidenceSummary: Record<string, unknown> | null;
+}
+
+export interface PublicScanFinding {
+  checkType: string | null;
+  severity: string;
+  title: string;
+  detail: string | null;
+}
+
+export interface PublicScanRecommendation {
+  title: string;
+  affectedCheck: string;
+  reason: string;
+  observedEvidence: string | null;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  suggestedAction: string;
+  expectedBenefit: string;
+  limitationsOrPrerequisites: string;
+  assessmentRequired: boolean;
+}
+
+export interface PublicScanReportSummary {
+  rulesVersion?: string;
+  calculatedAt?: string;
+  assessedCount?: number;
+  totalChecksCount?: number;
+  notAssessedCount?: number;
+  errorCount?: number;
+  limitations?: string[];
+}
+
+export interface PublicScanReportResponse {
+  scanId: string;
+  domain: string;
+  status: PublicScanStatus;
+  scores: PublicScanScores;
+  rulesVersion: string | null;
+  checks: PublicScanCheck[];
+  findings: PublicScanFinding[];
+  recommendations: PublicScanRecommendation[];
+  summary: PublicScanReportSummary | null;
+  requestedAt: string;
+  completedAt: string | null;
+  expiresAt: string | null;
+  notice: string | null;
+}

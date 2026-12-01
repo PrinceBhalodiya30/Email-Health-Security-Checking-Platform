@@ -1,7 +1,7 @@
 import * as dns from 'node:dns/promises';
+import * as https from 'node:https';
 import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { SafeHttpClientService } from '../security/safe-http-client.service';
 import {
   CaaRecordResult,
   DnsErrorCode,
@@ -12,7 +12,6 @@ import {
 } from './dns-resolver.interface';
 
 const DEFAULT_DNS_TIMEOUT_MS = 5_000;
-const DEFAULT_FALLBACK_SERVERS = ['1.1.1.1', '8.8.8.8'];
 const DEFAULT_DOH_FALLBACK_URL = 'https://cloudflare-dns.com/dns-query';
 
 interface DohTxtResponse {
@@ -26,18 +25,12 @@ export class NodeDnsAdapter implements DnsResolver {
   private readonly fallbackServers: string[];
   private readonly dohFallbackUrl: string;
 
-  constructor(
-    @Optional() configService?: ConfigService,
-    @Optional() private readonly httpClient?: SafeHttpClientService,
-  ) {
+  constructor(@Optional() configService?: ConfigService) {
     this.defaultTimeoutMs =
       configService?.get<number>('DNS_TIMEOUT_MS', DEFAULT_DNS_TIMEOUT_MS) ??
       DEFAULT_DNS_TIMEOUT_MS;
-    const rawFallback = configService?.get<string>(
-      'DNS_FALLBACK_SERVERS',
-      DEFAULT_FALLBACK_SERVERS.join(','),
-    );
-    this.fallbackServers = (rawFallback ?? DEFAULT_FALLBACK_SERVERS.join(','))
+    const rawFallback = configService?.get<string>('DNS_FALLBACK_SERVERS', '');
+    this.fallbackServers = (rawFallback ?? '')
       .split(',')
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
@@ -76,7 +69,7 @@ export class NodeDnsAdapter implements DnsResolver {
       if (this.isAuthoritativeNegative(error)) {
         throw error;
       }
-      if (this.httpClient && this.dohFallbackUrl) {
+      if (this.dohFallbackUrl) {
         return this.resolveTxtViaDoh(
           hostname,
           this.dohFallbackUrl,
@@ -127,17 +120,12 @@ export class NodeDnsAdapter implements DnsResolver {
     dohUrl: string,
     timeoutMs: number,
   ): Promise<TxtLookupWithMeta> {
+    if (!dohUrl.startsWith('https://')) {
+      throw new DnsLookupError('SERVFAIL', 'DoH fallback URL must use HTTPS');
+    }
+
     const url = `${dohUrl}?name=${encodeURIComponent(hostname)}&type=TXT`;
-    const response = await this.httpClient!.get(url, {
-      allowHttp: false,
-      maxRedirects: 2,
-      timeoutMs,
-      maxResponseBytes: 131_072,
-      headers: {
-        Accept: 'application/dns-json',
-        'User-Agent': 'EmailHealthSecurityPlatform/1.0',
-      },
-    });
+    const response = await this.fetchDohJson(url, timeoutMs);
 
     if (response.statusCode !== 200) {
       throw new DnsLookupError(
@@ -165,12 +153,52 @@ export class NodeDnsAdapter implements DnsResolver {
     return { records, resolver: dohUrl };
   }
 
+  private fetchDohJson(
+    url: string,
+    timeoutMs: number,
+  ): Promise<{ statusCode: number; body: string }> {
+    return new Promise((resolve, reject) => {
+      const req = https.get(
+        url,
+        {
+          timeout: timeoutMs,
+          headers: {
+            Accept: 'application/dns-json',
+            'User-Agent': 'EmailHealthSecurityPlatform/1.0',
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          res.on('data', (chunk: Buffer) => {
+            totalBytes += chunk.length;
+            if (totalBytes > 131_072) {
+              req.destroy(new Error('DoH response exceeded byte limit'));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on('end', () => {
+            resolve({
+              statusCode: res.statusCode ?? 0,
+              body: Buffer.concat(chunks).toString('utf8'),
+            });
+          });
+        },
+      );
+      req.on('timeout', () => {
+        req.destroy(new DnsLookupError('TIMEOUT', 'DoH fallback timed out'));
+      });
+      req.on('error', (err) => reject(err));
+    });
+  }
+
   private parseDohTxtData(raw: string): string[] {
     const segments: string[] = [];
     const regex = /"((?:[^"\\]|\\.)*)"/g;
     let match = regex.exec(raw);
     while (match !== null) {
-      segments.push(match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\'));
+      segments.push(match[1].replaceAll('\\"', '"').replaceAll('\\\\', '\\'));
       match = regex.exec(raw);
     }
     if (segments.length > 0) {

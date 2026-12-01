@@ -1,0 +1,297 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import {
+  BasicRecommendationCheckInput,
+  BasicRecommendationFindingInput,
+} from '../domain/basic-recommendation.types';
+import {
+  assertValidFixStepTransition,
+  FixPlanDomain,
+  FixPlanStepDomain,
+  FixStepLifecycleStatus,
+  FixTiming,
+} from '../domain/fix-wizard.types';
+
+export interface GenerateFixPlanInput {
+  scanId: string;
+  domain: string;
+  checks: BasicRecommendationCheckInput[];
+  findings: Array<BasicRecommendationFindingInput & { id?: string }>;
+  knownSenders?: string[];
+}
+
+@Injectable()
+export class FixWizardGeneratorService {
+  generateFromScan(input: GenerateFixPlanInput): FixPlanDomain {
+    const now = new Date();
+    const findingByCheck = new Map<
+      string,
+      BasicRecommendationFindingInput & { id?: string }
+    >();
+    for (const f of input.findings) {
+      if (f.checkType && !findingByCheck.has(f.checkType)) {
+        findingByCheck.set(f.checkType, f);
+      }
+    }
+
+    const actionableChecks = input.checks.filter(
+      (c) => c.status === 'FAIL' || c.status === 'WARN',
+    );
+
+    const steps: FixPlanStepDomain[] = [];
+    let order = 1;
+    for (const check of actionableChecks) {
+      const finding = findingByCheck.get(check.checkType);
+      steps.push(
+        this.buildStep(
+          order++,
+          input.domain,
+          check,
+          finding?.id ?? null,
+          input.knownSenders ?? [],
+        ),
+      );
+    }
+
+    const headline =
+      steps.length > 0
+        ? `${steps.length} guided remediation step(s) for ${input.domain}`
+        : `No actionable DNS remediation steps required for ${input.domain}`;
+
+    return {
+      id: randomUUID(),
+      sourceScanId: input.scanId,
+      domain: input.domain,
+      headline,
+      steps,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  applyStepTransition(
+    step: FixPlanStepDomain,
+    nextStatus: FixStepLifecycleStatus,
+    options: {
+      verificationScanId?: string;
+      verificationScanConfirmed?: boolean;
+      now?: Date;
+    } = {},
+  ): FixPlanStepDomain {
+    assertValidFixStepTransition(step.status, nextStatus, {
+      verificationScanConfirmed: options.verificationScanConfirmed,
+    });
+
+    const timestamp = options.now ?? new Date();
+    return {
+      ...step,
+      status: nextStatus,
+      userConfirmedAt:
+        nextStatus === 'USER_CONFIRMED' ? timestamp : step.userConfirmedAt,
+      verifiedResolvedAt:
+        nextStatus === 'VERIFIED_RESOLVED'
+          ? timestamp
+          : step.verifiedResolvedAt,
+      verificationScanId:
+        nextStatus === 'VERIFIED_RESOLVED' ||
+        nextStatus === 'VERIFICATION_FAILED'
+          ? (options.verificationScanId ?? step.verificationScanId)
+          : step.verificationScanId,
+    };
+  }
+
+  private buildStep(
+    stepOrder: number,
+    domain: string,
+    check: BasicRecommendationCheckInput,
+    findingId: string | null,
+    knownSenders: string[],
+  ): FixPlanStepDomain {
+    const timing: FixTiming =
+      check.status === 'FAIL'
+        ? 'NOW'
+        : check.checkType === 'SPF' || check.checkType === 'DMARC'
+          ? 'THIS_WEEK'
+          : 'LATER';
+
+    if (check.checkType === 'SPF') {
+      return this.buildSpfStep(
+        stepOrder,
+        domain,
+        check,
+        findingId,
+        timing,
+        knownSenders,
+      );
+    }
+
+    if (check.checkType === 'DMARC') {
+      return this.buildDmarcStep(stepOrder, domain, check, findingId, timing);
+    }
+
+    if (check.checkType === 'DKIM') {
+      return this.buildDkimStep(stepOrder, domain, findingId, timing);
+    }
+
+    return {
+      stepOrder,
+      checkType: check.checkType,
+      findingId,
+      title: `Remediate ${check.checkType} configuration`,
+      location: `DNS (${domain})`,
+      timing,
+      status: 'PENDING',
+      prerequisites: [
+        'Authorised access to your DNS hosting provider control panel.',
+      ],
+      risk:
+        check.status === 'FAIL'
+          ? 'High impact on mail security or deliverability if left unresolved.'
+          : 'Moderate improvement opportunity; review existing records before editing.',
+      expectedImpact: `Brings ${check.checkType} into alignment with email security best practices.`,
+      instructions: [
+        check.summary ??
+          `Review the current ${check.checkType} record for ${domain} and update it manually in your DNS host.`,
+        'This platform never modifies your DNS records automatically.',
+      ],
+      verificationSteps: [
+        'Wait for DNS TTL propagation.',
+        'Trigger a verification re-scan to confirm the updated record is observed.',
+      ],
+      recordText: null,
+      userConfirmedAt: null,
+      verifiedResolvedAt: null,
+      verificationScanId: null,
+    };
+  }
+
+  private buildSpfStep(
+    stepOrder: number,
+    domain: string,
+    check: BasicRecommendationCheckInput,
+    findingId: string | null,
+    timing: FixTiming,
+    knownSenders: string[],
+  ): FixPlanStepDomain {
+    const hasMultiple = check.recommendationCode === 'MERGE_SPF_RECORDS';
+    const suggestedSpf =
+      !hasMultiple && knownSenders.length > 0 && knownSenders.length <= 8
+        ? `v=spf1 ${knownSenders.map((s) => `include:${s}`).join(' ')} ~all`
+        : null;
+
+    return {
+      stepOrder,
+      checkType: 'SPF',
+      findingId,
+      title: hasMultiple
+        ? 'Merge duplicate SPF records into one v=spf1 record'
+        : 'Audit and update SPF TXT record safely',
+      location: `TXT @ (${domain})`,
+      timing,
+      status: 'PENDING',
+      prerequisites: [
+        'List every legitimate email-sending service used by your domain (storefront, CRM, support desk, marketing).',
+        'Ensure total DNS-lookup mechanisms (include, a, mx, ptr, exists, redirect) do not exceed 10 (RFC 7208).',
+      ],
+      risk: hasMultiple
+        ? 'Multiple SPF records cause RFC 7208 PermError. Blindly deleting one record can break legitimate senders.'
+        : 'Replacing an existing SPF record without accounting for all active senders can cause legitimate emails to fail SPF.',
+      expectedImpact:
+        'Establishes a single RFC-compliant SPF policy authorizing only legitimate senders.',
+      instructions: [
+        hasMultiple
+          ? 'Combine all required include:/ip4:/ip6: mechanisms from the existing SPF records into a single TXT record.'
+          : 'Review your current apex TXT record and add/refine mechanisms for all verified sending services.',
+        'End with ~all during validation, and move to -all only after confirming no legitimate senders are omitted.',
+        'Apply the change manually in your DNS provider; the platform never edits DNS automatically.',
+      ],
+      verificationSteps: [
+        'Confirm only one v=spf1 TXT record is returned for the apex domain.',
+        'Run a verification re-scan to confirm SPF passes and lookup count <= 10.',
+      ],
+      recordText: suggestedSpf,
+      userConfirmedAt: null,
+      verifiedResolvedAt: null,
+      verificationScanId: null,
+    };
+  }
+
+  private buildDmarcStep(
+    stepOrder: number,
+    domain: string,
+    check: BasicRecommendationCheckInput,
+    findingId: string | null,
+    timing: FixTiming,
+  ): FixPlanStepDomain {
+    const isMonitoring = check.observedValue?.includes('p=none') ?? false;
+    return {
+      stepOrder,
+      checkType: 'DMARC',
+      findingId,
+      title: isMonitoring
+        ? 'Review aggregate reports before enforcing DMARC'
+        : 'Publish a monitoring DMARC record (p=none)',
+      location: `TXT _dmarc.${domain}`,
+      timing,
+      status: 'PENDING',
+      prerequisites: [
+        'Ensure SPF and/or DKIM are configured for your legitimate senders.',
+        'Prepare a dedicated mailbox for DMARC aggregate reports (rua=mailto:...).',
+      ],
+      risk: 'Moving directly to p=quarantine or p=reject without reviewing aggregate reports can cause legitimate transactional or marketing emails to be quarantined or rejected.',
+      expectedImpact:
+        'Enables visibility into domain-spoofing attempts and prepares safe progression from p=none -> p=quarantine -> p=reject.',
+      instructions: [
+        isMonitoring
+          ? 'Review DMARC aggregate reports (rua) to confirm all legitimate senders pass SPF or DKIM alignment before changing p=none to p=quarantine or p=reject.'
+          : `Publish a TXT record at _dmarc.${domain} starting with p=none and an aggregate reporting address (rua=).`,
+        'Wait 2–4 weeks of aggregate reporting before moving to p=quarantine, then p=reject.',
+      ],
+      verificationSteps: [
+        `Verify _dmarc.${domain} resolves to a single valid v=DMARC1 TXT record.`,
+        'Run a verification re-scan to confirm DMARC status.',
+      ],
+      recordText: isMonitoring
+        ? null
+        : `v=DMARC1; p=none; rua=mailto:dmarc-reports@${domain}; adkim=r; aspf=r`,
+      userConfirmedAt: null,
+      verifiedResolvedAt: null,
+      verificationScanId: null,
+    };
+  }
+
+  private buildDkimStep(
+    stepOrder: number,
+    domain: string,
+    findingId: string | null,
+    timing: FixTiming,
+  ): FixPlanStepDomain {
+    return {
+      stepOrder,
+      checkType: 'DKIM',
+      findingId,
+      title: 'Verify DKIM key publication and mail-server signing',
+      location: `TXT <selector>._domainkey.${domain}`,
+      timing,
+      status: 'PENDING',
+      prerequisites: [
+        'Generate the DKIM key pair inside your email provider (never invent private keys manually).',
+      ],
+      risk: 'Publishing a DNS TXT record alone does not sign outgoing mail; mail-server signing must also be enabled.',
+      expectedImpact:
+        'Ensures outgoing messages carry valid cryptographic DKIM signatures.',
+      instructions: [
+        'Copy the exact selector and public key (or CNAME) provided by your mail service.',
+        'Publish the DNS record and activate DKIM signing in your mail provider dashboard.',
+      ],
+      verificationSteps: [
+        'Verify the selector TXT/CNAME record resolves with a non-empty p= public key.',
+        'Run a verification re-scan (or real email test in later phases).',
+      ],
+      recordText: null,
+      userConfirmedAt: null,
+      verifiedResolvedAt: null,
+      verificationScanId: null,
+    };
+  }
+}

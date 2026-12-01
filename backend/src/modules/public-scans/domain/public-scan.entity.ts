@@ -37,6 +37,30 @@ export interface PublicScanCheckView {
   score: number | null;
   maxScore: number | null;
   summary: string | null;
+  observedValue: string | null;
+  expectedCondition: string | null;
+  recommendationCode: string | null;
+  errorReason: string | null;
+  evidenceSummary: Record<string, unknown> | null;
+}
+
+export interface PublicScanFindingView {
+  checkType: string | null;
+  severity: string;
+  title: string;
+  detail: string | null;
+}
+
+export interface PublicScanRecommendationView {
+  title: string;
+  affectedCheck: string;
+  reason: string;
+  observedEvidence: string | null;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  suggestedAction: string;
+  expectedBenefit: string;
+  limitationsOrPrerequisites: string;
+  assessmentRequired: boolean;
 }
 
 export interface PublicScanScoresView {
@@ -44,6 +68,7 @@ export interface PublicScanScoresView {
   delivery: number | null;
   security: number | null;
   grade: string | null;
+  scoreExplanation: string | null;
 }
 
 export interface PublicScanStatusView {
@@ -65,7 +90,10 @@ export interface PublicScanReportView {
   scores: PublicScanScoresView;
   rulesVersion: string | null;
   checks: PublicScanCheckView[];
+  findings: PublicScanFindingView[];
+  recommendations: PublicScanRecommendationView[];
   summary: Record<string, unknown> | null;
+  requestedAt: string;
   completedAt: string | null;
   expiresAt: string | null;
   notice: string | null;

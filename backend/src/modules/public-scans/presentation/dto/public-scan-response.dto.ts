@@ -2,6 +2,8 @@ import { Expose, plainToInstance, Type } from 'class-transformer';
 import {
   computeScanProgressPercent,
   PublicScanCheckView,
+  PublicScanFindingView,
+  PublicScanRecommendationView,
   PublicScanRecord,
   PublicScanReportView,
   PublicScanScoresView,
@@ -21,6 +23,9 @@ export class PublicScanScoresResponseDto implements PublicScanScoresView {
 
   @Expose()
   grade!: string | null;
+
+  @Expose()
+  scoreExplanation!: string | null;
 }
 
 export class PublicScanCheckResponseDto implements PublicScanCheckView {
@@ -41,6 +46,64 @@ export class PublicScanCheckResponseDto implements PublicScanCheckView {
 
   @Expose()
   summary!: string | null;
+
+  @Expose()
+  observedValue!: string | null;
+
+  @Expose()
+  expectedCondition!: string | null;
+
+  @Expose()
+  recommendationCode!: string | null;
+
+  @Expose()
+  errorReason!: string | null;
+
+  @Expose()
+  evidenceSummary!: Record<string, unknown> | null;
+}
+
+export class PublicScanFindingResponseDto implements PublicScanFindingView {
+  @Expose()
+  checkType!: string | null;
+
+  @Expose()
+  severity!: string;
+
+  @Expose()
+  title!: string;
+
+  @Expose()
+  detail!: string | null;
+}
+
+export class PublicScanRecommendationResponseDto implements PublicScanRecommendationView {
+  @Expose()
+  title!: string;
+
+  @Expose()
+  affectedCheck!: string;
+
+  @Expose()
+  reason!: string;
+
+  @Expose()
+  observedEvidence!: string | null;
+
+  @Expose()
+  severity!: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+  @Expose()
+  suggestedAction!: string;
+
+  @Expose()
+  expectedBenefit!: string;
+
+  @Expose()
+  limitationsOrPrerequisites!: string;
+
+  @Expose()
+  assessmentRequired!: boolean;
 }
 
 export class PublicScanStatusResponseDto implements PublicScanStatusView {
@@ -112,7 +175,18 @@ export class PublicScanReportResponseDto implements PublicScanReportView {
   checks!: PublicScanCheckResponseDto[];
 
   @Expose()
+  @Type(() => PublicScanFindingResponseDto)
+  findings!: PublicScanFindingResponseDto[];
+
+  @Expose()
+  @Type(() => PublicScanRecommendationResponseDto)
+  recommendations!: PublicScanRecommendationResponseDto[];
+
+  @Expose()
   summary!: Record<string, unknown> | null;
+
+  @Expose()
+  requestedAt!: string;
 
   @Expose()
   completedAt!: string | null;
@@ -126,8 +200,18 @@ export class PublicScanReportResponseDto implements PublicScanReportView {
   static fromDomain(
     scan: PublicScanRecord,
     checks: PublicScanCheckView[],
+    findings: PublicScanFindingView[],
+    recommendations: PublicScanRecommendationView[],
     summary: Record<string, unknown> | null,
   ): PublicScanReportResponseDto {
+    let scoreExplanation: string | null = null;
+    if (scan.scoreTotal === null) {
+      scoreExplanation =
+        scan.status === 'FAILED'
+          ? 'Overall score could not be calculated because the scan failed before completing DNS checks.'
+          : 'Overall score could not be calculated due to insufficient core DNS check evidence (MX, SPF, DMARC).';
+    }
+
     return plainToInstance(
       PublicScanReportResponseDto,
       {
@@ -139,10 +223,14 @@ export class PublicScanReportResponseDto implements PublicScanReportView {
           delivery: scan.scoreDelivery,
           security: scan.scoreSecurity,
           grade: scan.grade,
+          scoreExplanation,
         },
         rulesVersion: scan.rulesVersion,
         checks,
+        findings,
+        recommendations,
         summary,
+        requestedAt: scan.createdAt.toISOString(),
         completedAt: scan.completedAt ? scan.completedAt.toISOString() : null,
         expiresAt: scan.expiresAt ? scan.expiresAt.toISOString() : null,
         notice: scan.failureReason,

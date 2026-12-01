@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+@theme {
+  --color-primary: #2563EB;
+  --color-on-primary: #FFFFFF;
+  --color-primary-hover: #1D4ED8;
+  --color-primary-container: #EFF6FF;
+  --color-on-primary-container: #1E40AF;
+
+  --color-surface: #FFFFFF;
+  --color-on-surface: #0F172A;
+  --color-surface-subtle: #F8FAFC;
+  --color-on-surface-subtle: #334155;
+  --color-surface-muted: #F1F5F9;
+  --color-on-surface-muted: #475569;
+
+  --color-outline: #CBD5E1;
+  --color-outline-subtle: #E2E8F0;
+
+  --color-pass: #059669;
+  --color-on-pass: #1C1C1C;
+  --color-pass-container: #ECFDF5;
+  --color-on-pass-container: #065F46;
+
+  --color-warn: #D97706;
+  --color-on-warn: #2A2A2A;
+  --color-warn-container: #FFFBEB;
+  --color-on-warn-container: #92400E;
+
+  --color-error: #DC2626;
+  --color-on-error: #FFFFFF;
+  --color-error-container: #FEF2F2;
+  --color-on-error-container: #991B1B;
+
+  --color-unassessed: #475569;
+  --color-on-unassessed: #FFFFFF;
+  --color-unassessed-container: #F1F5F9;
+  --color-on-unassessed-container: #334155;
+
+  --font-display: var(--font-red-hat-text), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-instrument-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-source-code-pro), ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-surface);
+    color: var(--color-on-surface);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+}

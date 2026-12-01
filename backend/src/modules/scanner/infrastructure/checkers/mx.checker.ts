@@ -62,41 +62,78 @@ export class MxChecker implements DomainChecker {
       );
       const hasSingleMx = sorted.length === 1;
 
+      const hostChecks = nullMx
+        ? []
+        : await Promise.all(
+            sorted.slice(0, 3).map(async (r) => ({
+              exchange: r.exchange,
+              resolves: await this.hostResolves(r.exchange),
+            })),
+          );
+      const unresolvableHosts = hostChecks
+        .filter((h) => !h.resolves)
+        .map((h) => h.exchange);
+      const allHostsUnresolvable =
+        hostChecks.length > 0 && unresolvableHosts.length === hostChecks.length;
+
       const observedValue = sorted
-        .map((r) => `${r.priority} ${r.exchange}`)
+        .map((r) => `${r.priority} ${r.exchange || '.'}`)
         .join(', ');
 
-      let logicalStatus: 'PASS' | 'WARNING' = 'PASS';
-      if (nullMx || hasSingleMx) {
+      let logicalStatus: 'PASS' | 'WARNING' | 'FAIL' = 'PASS';
+      if (allHostsUnresolvable) {
+        logicalStatus = 'FAIL';
+      } else if (nullMx || unresolvableHosts.length > 0) {
         logicalStatus = 'WARNING';
       }
 
+      let severity: 'LOW' | 'MEDIUM' | 'HIGH' = 'LOW';
+      if (allHostsUnresolvable) {
+        severity = 'HIGH';
+      } else if (nullMx || unresolvableHosts.length > 0) {
+        severity = 'MEDIUM';
+      }
+
       let explanation = `${sorted.length} MX records found. MX existence confirms routing configuration only, not inbox deliverability.`;
-      if (nullMx) {
+      if (allHostsUnresolvable) {
+        explanation = `MX host(s) do not resolve to any A/AAAA address: ${unresolvableHosts.join(', ')}.`;
+      } else if (unresolvableHosts.length > 0) {
+        explanation = `Some MX host(s) failed to resolve (${unresolvableHosts.join(', ')}); mail routing redundancy is degraded.`;
+      } else if (nullMx) {
         explanation =
           'Null MX (.) record is published, indicating this domain does not accept inbound mail.';
       } else if (hasSingleMx) {
         explanation =
-          'One MX record found. MX existence confirms routing configuration only, not inbox deliverability.';
+          'One valid resolvable MX host found. Consider adding a backup MX for redundancy; single load-balanced MX configurations are valid.';
+      }
+
+      let recommendationCode: string | null = null;
+      if (allHostsUnresolvable || unresolvableHosts.length > 0) {
+        recommendationCode = 'FIX_MX_HOST_RESOLUTION';
+      } else if (hasSingleMx && !nullMx) {
+        recommendationCode = 'ADD_BACKUP_MX';
       }
 
       return {
         checkType: this.checkType,
         category: 'DELIVERY',
         logicalStatus,
-        severity: nullMx ? 'MEDIUM' : 'LOW',
+        severity,
         observedValue,
         expectedCondition:
-          'Valid MX records configured (multiple MX hosts recommended for redundancy); MX existence alone does not guarantee inbox delivery',
+          'Valid MX records configured with resolvable mail hosts (multiple MX hosts recommended for redundancy); MX existence alone does not guarantee inbox delivery',
         evidence: {
           records: sorted,
           nullMx,
           detectedMailProvider,
+          hostChecks,
+          unresolvableHosts,
+          singleMxResilienceAdvisory: hasSingleMx && !nullMx,
         },
         source: 'dns-mx',
         observedAt,
         explanation,
-        recommendationCode: hasSingleMx && !nullMx ? 'ADD_BACKUP_MX' : null,
+        recommendationCode,
         errorReason: null,
         checkerVersion: DOMAIN_CHECKER_VERSION,
         dnsRecords: [
@@ -175,5 +212,23 @@ export class MxChecker implements DomainChecker {
       return 'Mimecast';
     }
     return null;
+  }
+
+  private async hostResolves(exchange: string): Promise<boolean> {
+    if (!exchange || exchange === '.') {
+      return false;
+    }
+    try {
+      const a = await this.dnsResolver.resolveA(exchange);
+      if (a.length > 0) return true;
+    } catch {
+      // Fall through to AAAA check
+    }
+    try {
+      const aaaa = await this.dnsResolver.resolveAaaa(exchange);
+      return aaaa.length > 0;
+    } catch {
+      return false;
+    }
   }
 }

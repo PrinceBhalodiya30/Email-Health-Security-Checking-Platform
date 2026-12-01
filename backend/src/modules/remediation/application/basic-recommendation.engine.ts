@@ -1,0 +1,249 @@
+import { Injectable } from '@nestjs/common';
+import {
+  BasicRecommendation,
+  BasicRecommendationCheckInput,
+  BasicRecommendationFindingInput,
+} from '../domain/basic-recommendation.types';
+
+interface RecommendationTemplate {
+  title: string;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  suggestedAction: string;
+  expectedBenefit: string;
+  limitationsOrPrerequisites: string;
+}
+
+const CHECK_RECOMMENDATION_RULES: Record<string, RecommendationTemplate> = {
+  MX: {
+    title: 'Publish or add redundant MX records',
+    severity: 'MEDIUM',
+    suggestedAction:
+      'Ensure at least one valid MX record points to your active mail provider (and add a backup MX if supported by your provider). Never remove existing MX records without verifying mail routing.',
+    expectedBenefit:
+      'Prevents inbound email delivery failures and improves mail routing resilience.',
+    limitationsOrPrerequisites:
+      'MX existence confirms routing configuration only, not inbox placement.',
+  },
+  SPF: {
+    title: 'Review and strengthen your SPF TXT record',
+    severity: 'HIGH',
+    suggestedAction:
+      'Publish a single v=spf1 TXT record at the apex domain that accounts for all legitimate sending services, stays within the 10-DNS-lookup limit (RFC 7208), and ends with ~all or -all. Do not blindly replace an existing SPF record or remove active senders.',
+    expectedBenefit:
+      'Reduces unauthorized spoofing and helps receiving servers authenticate legitimate senders.',
+    limitationsOrPrerequisites:
+      'Requires an inventory of every legitimate third-party sender (e.g., store platform, CRM, transactional mailer) before tightening to -all.',
+  },
+  DKIM: {
+    title: 'Verify DKIM signing and DNS public key publication',
+    severity: 'MEDIUM',
+    suggestedAction:
+      'Confirm in your mail provider admin console that outbound DKIM signing is enabled and that the exact selector TXT record containing a non-empty public key (p=...) is published in DNS. Never invent or reuse private keys.',
+    expectedBenefit:
+      'Cryptographically signs outgoing emails so receivers can verify message integrity and sender identity.',
+    limitationsOrPrerequisites:
+      'DNS publication and mail-server signing are separate steps; both must be active for DKIM to pass.',
+  },
+  DMARC: {
+    title: 'Publish and safely phase in a DMARC policy',
+    severity: 'HIGH',
+    suggestedAction:
+      'Publish a _dmarc TXT record starting with p=none and a valid rua= aggregate reporting address. Only move to p=quarantine and eventually p=reject after reviewing aggregate reports and confirming all legitimate senders pass SPF or DKIM alignment.',
+    expectedBenefit:
+      'Gives visibility into who sends mail as your domain and blocks unauthorized domain spoofing once enforced.',
+    limitationsOrPrerequisites:
+      'Jumping directly to p=reject without reviewing legitimate senders can block valid order confirmations and transactional emails.',
+  },
+  MTA_STS: {
+    title: 'Configure MTA-STS DNS record and HTTPS policy',
+    severity: 'LOW',
+    suggestedAction:
+      'Publish a _mta-sts TXT record (v=STSv1) and serve a valid HTTPS policy file at https://mta-sts.<domain>/.well-known/mta-sts.txt listing your MX hostnames, mode (testing first, then enforce), and max_age.',
+    expectedBenefit:
+      'Enforces TLS encryption for inbound SMTP connections and protects against downgrade attacks.',
+    limitationsOrPrerequisites:
+      'Requires an HTTPS endpoint with a valid TLS certificate for mta-sts.<domain> and accurate MX host patterns.',
+  },
+  TLS_RPT: {
+    title: 'Publish a TLS-RPT reporting record',
+    severity: 'LOW',
+    suggestedAction:
+      'Publish a _smtp._tls TXT record with v=TLSRPTv1 and a valid rua= mailto: or https:// reporting URI.',
+    expectedBenefit:
+      'Enables receiving TLS connectivity failure reports from external mail servers.',
+    limitationsOrPrerequisites:
+      'Record presence enables reporting requests only; ensure the target mailbox or endpoint accepts JSON TLS-RPT reports.',
+  },
+  CAA: {
+    title: 'Publish CAA records to restrict certificate issuance',
+    severity: 'LOW',
+    suggestedAction:
+      'Publish CAA DNS records authorizing only the Certificate Authorities you use (for example, 0 issue "letsencrypt.org").',
+    expectedBenefit:
+      'Limits which Certificate Authorities can issue TLS certificates for your domain.',
+    limitationsOrPrerequisites:
+      'Verify all CAs used by your hosting, CDN, and mail subdomains before publishing CAA records.',
+  },
+  DNSSEC: {
+    title: 'Enable DNSSEC signing at your DNS provider',
+    severity: 'LOW',
+    suggestedAction:
+      'Enable DNSSEC at your DNS host and ensure the DS record is published with your domain registrar.',
+    expectedBenefit:
+      'Protects DNS responses (including MX, SPF, and DMARC) from cache poisoning and spoofing.',
+    limitationsOrPrerequisites:
+      'Both your authoritative DNS host and domain registrar must support DNSSEC.',
+  },
+  LOOKALIKE_DOMAINS: {
+    title: 'Monitor active lookalike domain signals',
+    severity: 'LOW',
+    suggestedAction:
+      'Review the detected active typo/homoglyph variants and monitor for brand impersonation or phishing infrastructure.',
+    expectedBenefit: 'Helps detect potential brand impersonation early.',
+    limitationsOrPrerequisites:
+      'Active DNS on a similar domain does not prove malicious intent; confirm ownership before taking action.',
+  },
+  FORGOTTEN_SERVICES: {
+    title: 'Remove suspected dangling CNAME records',
+    severity: 'HIGH',
+    suggestedAction:
+      'Inspect subdomains whose CNAME targets resolve to NXDOMAIN and remove unused DNS records or re-provision the target service.',
+    expectedBenefit: 'Reduces subdomain takeover risk.',
+    limitationsOrPrerequisites:
+      'Verify no active service depends on the subdomain before deleting the CNAME.',
+  },
+  BLOCKLISTS: {
+    title: 'Investigate mail-host IP blocklist listings',
+    severity: 'CRITICAL',
+    suggestedAction:
+      'Review the listed IP and DNSBL provider, resolve any compromised account or spam source, and request delisting per the provider process.',
+    expectedBenefit:
+      'Restores inbox deliverability and prevents bounces from receiving mail servers.',
+    limitationsOrPrerequisites:
+      'Delisting requests will fail unless the underlying sending issue is resolved first.',
+  },
+  DOMAIN_EXPIRY: {
+    title: 'Renew domain registration and enable auto-renew',
+    severity: 'HIGH',
+    suggestedAction:
+      'Renew the domain at your registrar immediately and enable registrar lock and auto-renewal.',
+    expectedBenefit:
+      'Prevents domain expiration outages across email and web services.',
+    limitationsOrPrerequisites: 'Requires registrar account access.',
+  },
+};
+
+@Injectable()
+export class BasicRecommendationEngine {
+  generate(
+    checks: BasicRecommendationCheckInput[],
+    findings: BasicRecommendationFindingInput[] = [],
+  ): BasicRecommendation[] {
+    const recommendations: BasicRecommendation[] = [];
+    const findingByCheck = new Map<string, BasicRecommendationFindingInput>();
+    for (const f of findings) {
+      if (f.checkType && !findingByCheck.has(f.checkType)) {
+        findingByCheck.set(f.checkType, f);
+      }
+    }
+
+    for (const check of checks) {
+      if (check.status === 'PASS' || check.status === 'INFO') {
+        continue;
+      }
+
+      if (check.status === 'SKIPPED' || check.status === 'ERROR') {
+        // Never fabricate failure fixes for unassessed checks; only note assessment prerequisites when applicable.
+        continue;
+      }
+
+      if (check.status !== 'WARN' && check.status !== 'FAIL') {
+        continue;
+      }
+
+      const template = CHECK_RECOMMENDATION_RULES[check.checkType];
+      if (!template) {
+        continue;
+      }
+
+      const linkedFinding = findingByCheck.get(check.checkType);
+      const customAction = this.customizeSafeAction(check, template);
+      const severity = this.resolveSeverity(
+        check.status,
+        linkedFinding?.severity ?? template.severity,
+      );
+
+      recommendations.push({
+        title: customAction.title,
+        affectedCheck: check.checkType,
+        reason:
+          check.summary ??
+          linkedFinding?.detail ??
+          `${check.checkType} check returned ${check.status}.`,
+        observedEvidence: check.observedValue,
+        severity,
+        suggestedAction: customAction.suggestedAction,
+        expectedBenefit: template.expectedBenefit,
+        limitationsOrPrerequisites: customAction.limitationsOrPrerequisites,
+        assessmentRequired: false,
+      });
+    }
+
+    return recommendations;
+  }
+
+  private customizeSafeAction(
+    check: BasicRecommendationCheckInput,
+    template: RecommendationTemplate,
+  ): {
+    title: string;
+    suggestedAction: string;
+    limitationsOrPrerequisites: string;
+  } {
+    if (
+      check.checkType === 'SPF' &&
+      check.recommendationCode === 'MERGE_SPF_RECORDS'
+    ) {
+      return {
+        title: 'Merge multiple SPF TXT records into a single record',
+        suggestedAction:
+          'Multiple v=spf1 records were observed (RFC 7208 PermError). Combine all authorized mechanisms from every legitimate sending service into one v=spf1 record rather than deleting one blindly. Keep total DNS lookups <= 10.',
+        limitationsOrPrerequisites:
+          'Removing an existing include: mechanism without checking which service uses it can break legitimate email delivery.',
+      };
+    }
+
+    if (
+      check.checkType === 'DMARC' &&
+      check.observedValue?.includes('p=none')
+    ) {
+      return {
+        title: 'Review DMARC reports before moving beyond p=none',
+        suggestedAction:
+          'Your DMARC record is currently in monitoring mode (p=none). Review aggregate (rua) reports to verify all legitimate senders pass SPF/DKIM alignment, then stage to p=quarantine before p=reject.',
+        limitationsOrPrerequisites: template.limitationsOrPrerequisites,
+      };
+    }
+
+    return {
+      title: template.title,
+      suggestedAction: template.suggestedAction,
+      limitationsOrPrerequisites: template.limitationsOrPrerequisites,
+    };
+  }
+
+  private resolveSeverity(
+    checkStatus: string,
+    candidate: string,
+  ): 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' {
+    if (
+      candidate === 'CRITICAL' ||
+      candidate === 'HIGH' ||
+      candidate === 'MEDIUM' ||
+      candidate === 'LOW'
+    ) {
+      return candidate;
+    }
+    return checkStatus === 'FAIL' ? 'HIGH' : 'MEDIUM';
+  }
+}

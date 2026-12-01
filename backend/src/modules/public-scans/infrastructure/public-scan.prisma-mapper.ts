@@ -1,9 +1,11 @@
 import {
+  findings as PrismaFindingRow,
   scan_checks as PrismaScanCheckRow,
   scans as PrismaScanRow,
 } from '@prisma/client';
 import {
   PublicScanCheckView,
+  PublicScanFindingView,
   PublicScanRecord,
 } from '../domain/public-scan.entity';
 
@@ -30,9 +32,22 @@ export function mapPrismaScanToDomain(row: PrismaScanRow): PublicScanRecord {
   };
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
 export function mapPrismaScanCheckToDomain(
   row: PrismaScanCheckRow,
 ): PublicScanCheckView {
+  const details = asRecord(row.details);
+  const evidence = details ? asRecord(details.evidence) : null;
+
   return {
     checkType: row.check_type,
     category: row.category,
@@ -40,5 +55,25 @@ export function mapPrismaScanCheckToDomain(
     score: row.score,
     maxScore: row.max_score,
     summary: row.summary,
+    observedValue: details ? asStringOrNull(details.observedValue) : null,
+    expectedCondition: details
+      ? asStringOrNull(details.expectedCondition)
+      : null,
+    recommendationCode: details
+      ? asStringOrNull(details.recommendationCode)
+      : null,
+    errorReason: details ? asStringOrNull(details.errorReason) : null,
+    evidenceSummary: evidence,
+  };
+}
+
+export function mapPrismaFindingToDomain(
+  row: PrismaFindingRow & { scan_checks?: { check_type: string } | null },
+): PublicScanFindingView {
+  return {
+    checkType: row.scan_checks?.check_type ?? null,
+    severity: row.severity,
+    title: row.title,
+    detail: row.detail,
   };
 }

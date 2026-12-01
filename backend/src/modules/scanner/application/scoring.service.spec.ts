@@ -123,4 +123,38 @@ describe('ScoringService', () => {
     expect(gradeForScore(55)).toBe('E');
     expect(gradeForScore(40)).toBe('F');
   });
+
+  it('computes assessmentCoveragePercent accurately', () => {
+    const report = service.calculate(
+      [
+        makeResult('MX', 'PASS'),
+        makeResult('SPF', 'PASS'),
+        makeResult('DMARC', 'PASS'),
+        makeResult('DKIM', 'NOT_ASSESSED'),
+      ],
+      'v1.0.0',
+    );
+
+    expect(report.assessedCount).toBe(3);
+    expect(report.totalChecksCount).toBe(4);
+    expect(report.assessmentCoveragePercent).toBe(75);
+  });
+
+  it('does not penalise INFO checks or emit spurious error limitations', () => {
+    const report = service.calculate(
+      [
+        makeResult('MX', 'PASS'),
+        makeResult('SPF', 'PASS'),
+        makeResult('DMARC', 'PASS'),
+        makeResult('LOOKALIKE_DOMAINS', 'INFO'),
+      ],
+      'v1.0.0',
+    );
+
+    expect(report.scoreTotal).toBe(100);
+    expect(report.scoreSecurity).toBe(100);
+    expect(report.scoreDelivery).toBe(100);
+    expect(report.limitations).toHaveLength(0);
+    expect(report.assessmentCoveragePercent).toBe(75);
+  });
 });

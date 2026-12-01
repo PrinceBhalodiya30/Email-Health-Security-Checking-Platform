@@ -13,6 +13,29 @@ import {
 
 const SUBDOMAINS_TO_CHECK = ['www', 'mail', 'autodiscover'];
 
+const THIRD_PARTY_SERVICE_PATTERNS: Array<{
+  suffix: string;
+  service: string;
+}> = [
+  { suffix: '.github.io', service: 'GitHub Pages' },
+  { suffix: '.herokuapp.com', service: 'Heroku' },
+  { suffix: '.azurewebsites.net', service: 'Azure App Service' },
+  { suffix: '.cloudapp.net', service: 'Azure CloudApp' },
+  { suffix: '.s3.amazonaws.com', service: 'AWS S3' },
+  { suffix: '.pantheonsite.io', service: 'Pantheon' },
+  { suffix: '.myshopify.com', service: 'Shopify' },
+  { suffix: '.fastly.net', service: 'Fastly' },
+  { suffix: '.zendesk.com', service: 'Zendesk' },
+];
+
+function matchThirdPartyService(target: string): string | null {
+  const lower = target.toLowerCase().replace(/\.$/, '');
+  const hit = THIRD_PARTY_SERVICE_PATTERNS.find((p) =>
+    lower.endsWith(p.suffix),
+  );
+  return hit ? hit.service : null;
+}
+
 @Injectable()
 export class DanglingDnsChecker implements DomainChecker {
   readonly checkType = 'FORGOTTEN_SERVICES' as const;
@@ -69,6 +92,9 @@ export class DanglingDnsChecker implements DomainChecker {
     Array<{
       subdomain: string;
       cnameTarget: string;
+      classification: string;
+      serviceHint: string | null;
+      takeoverConfirmed: boolean;
       reason: string;
     }>
   > {
@@ -85,11 +111,18 @@ export class DanglingDnsChecker implements DomainChecker {
         if (!isNxDomain) {
           return null;
         }
+        const serviceHint = matchThirdPartyService(target);
         return {
           subdomain: fqdn,
           cnameTarget: target,
-          reason:
-            'CNAME target resolved to NXDOMAIN (suspected dangling DNS risk)',
+          classification: serviceHint
+            ? 'THIRD_PARTY_UNCLAIMED_CANDIDATE'
+            : 'NXDOMAIN_TARGET',
+          serviceHint,
+          takeoverConfirmed: false,
+          reason: serviceHint
+            ? `CNAME points to ${serviceHint} target returning NXDOMAIN (suspected unclaimed service; takeover not confirmed)`
+            : 'CNAME target resolved to NXDOMAIN (suspected dangling DNS risk; takeover not confirmed)',
         };
       }),
     );

@@ -26,6 +26,20 @@ const SPF_TOKEN_PATTERNS: RegExp[] = [
   /^exp=\S+$/,
 ];
 
+const MAX_SPF_DEPTH = 6;
+const MAX_SPF_EVALUATED_LOOKUPS = 15;
+
+interface SpfRecursiveState {
+  totalLookupCount: number;
+  voidLookupCount: number;
+  loopDetected: boolean;
+  loopChain: string[];
+  lookupErrors: Array<{ domain: string; reason: string }>;
+  evaluatedDomains: string[];
+  macroTargetsSkipped: string[];
+  truncatedAtLimit: boolean;
+}
+
 function isValidSpfMechanism(token: string): boolean {
   const stripped = token.replace(/^[+\-~?]/, '');
   return SPF_TOKEN_PATTERNS.some((pattern) => pattern.test(stripped));
@@ -34,11 +48,13 @@ function isValidSpfMechanism(token: string): boolean {
 function parseSpfTokens(tokens: string[]): {
   invalidTokens: string[];
   includes: string[];
+  redirectTarget: string | null;
   lookupCount: number;
   allQualifier: string | null;
 } {
   const invalidTokens: string[] = [];
   const includes: string[] = [];
+  let redirectTarget: string | null = null;
   let lookupCount = 0;
   let allQualifier: string | null = null;
 
@@ -54,7 +70,10 @@ function parseSpfTokens(tokens: string[]): {
       lookupCount += 1;
     }
     if (mechName === 'include') {
-      includes.push(stripped.slice('include:'.length));
+      includes.push(stripped.slice('include:'.length).toLowerCase());
+    }
+    if (mechName === 'redirect') {
+      redirectTarget = stripped.slice('redirect='.length).toLowerCase();
     }
     if (mechName === 'all') {
       const prefix = token[0];
@@ -62,7 +81,13 @@ function parseSpfTokens(tokens: string[]): {
     }
   }
 
-  return { invalidTokens, includes, lookupCount, allQualifier };
+  return {
+    invalidTokens,
+    includes,
+    redirectTarget,
+    lookupCount,
+    allQualifier,
+  };
 }
 
 @Injectable()
@@ -140,8 +165,13 @@ export class SpfChecker implements DomainChecker {
 
       const raw = spfRecords[0].trim();
       const tokens = raw.split(/\s+/).slice(1);
-      const { invalidTokens, includes, lookupCount, allQualifier } =
-        parseSpfTokens(tokens);
+      const {
+        invalidTokens,
+        includes,
+        redirectTarget,
+        lookupCount,
+        allQualifier,
+      } = parseSpfTokens(tokens);
 
       const detectedSenders = this.detectSenders(includes);
 
@@ -189,7 +219,54 @@ export class SpfChecker implements DomainChecker {
         };
       }
 
-      if (lookupCount > 10) {
+      const state: SpfRecursiveState = {
+        totalLookupCount: lookupCount,
+        voidLookupCount: 0,
+        loopDetected: false,
+        loopChain: [],
+        lookupErrors: [],
+        evaluatedDomains: [],
+        macroTargetsSkipped: [],
+        truncatedAtLimit: false,
+      };
+      const initialTargets = [
+        ...includes,
+        ...(redirectTarget ? [redirectTarget] : []),
+      ];
+      await this.evaluateSpfTargets(
+        initialTargets,
+        1,
+        new Set([context.domain.toLowerCase()]),
+        state,
+      );
+
+      if (state.loopDetected) {
+        return {
+          checkType: this.checkType,
+          category: 'SECURITY',
+          logicalStatus: 'FAIL',
+          severity: 'HIGH',
+          observedValue: raw,
+          expectedCondition: 'Acyclic SPF include/redirect chain (RFC 7208)',
+          evidence: {
+            spfRecords,
+            allQualifier,
+            topLevelLookupCount: lookupCount,
+            totalLookupCount: state.totalLookupCount,
+            loopChain: state.loopChain,
+            detectedSenders,
+          },
+          source: resolverSource,
+          observedAt,
+          explanation: `SPF evaluation detected a recursive include/redirect loop (${state.loopChain.join(' -> ')}).`,
+          recommendationCode: 'FIX_SPF_LOOP',
+          errorReason: null,
+          checkerVersion: DOMAIN_CHECKER_VERSION,
+          dnsRecords: [dnsRecord],
+        };
+      }
+
+      if (state.totalLookupCount > 10) {
         return {
           checkType: this.checkType,
           category: 'SECURITY',
@@ -197,11 +274,19 @@ export class SpfChecker implements DomainChecker {
           severity: 'HIGH',
           observedValue: raw,
           expectedCondition:
-            'SPF DNS lookup count must not exceed 10 (RFC 7208)',
-          evidence: { spfRecords, allQualifier, lookupCount, detectedSenders },
+            'SPF DNS lookup count must not exceed 10 across recursive includes (RFC 7208)',
+          evidence: {
+            spfRecords,
+            allQualifier,
+            topLevelLookupCount: lookupCount,
+            totalLookupCount: state.totalLookupCount,
+            evaluatedDomains: state.evaluatedDomains,
+            truncatedAtLimit: state.truncatedAtLimit,
+            detectedSenders,
+          },
           source: resolverSource,
           observedAt,
-          explanation: `Top-level SPF record already requires ${lookupCount} DNS lookups (limit is 10).`,
+          explanation: `Recursive SPF evaluation counted ${state.totalLookupCount} DNS lookups across nested includes (RFC 7208 limit is 10).`,
           recommendationCode: 'REDUCE_SPF_LOOKUPS',
           errorReason: null,
           checkerVersion: DOMAIN_CHECKER_VERSION,
@@ -209,29 +294,75 @@ export class SpfChecker implements DomainChecker {
         };
       }
 
+      if (state.voidLookupCount > 2) {
+        return {
+          checkType: this.checkType,
+          category: 'SECURITY',
+          logicalStatus: 'FAIL',
+          severity: 'HIGH',
+          observedValue: raw,
+          expectedCondition:
+            'SPF void lookups must not exceed 2 (RFC 7208 Section 4.6.4)',
+          evidence: {
+            spfRecords,
+            allQualifier,
+            totalLookupCount: state.totalLookupCount,
+            voidLookupCount: state.voidLookupCount,
+            evaluatedDomains: state.evaluatedDomains,
+            detectedSenders,
+          },
+          source: resolverSource,
+          observedAt,
+          explanation: `Recursive SPF evaluation encountered ${state.voidLookupCount} void lookups (limit is 2).`,
+          recommendationCode: 'FIX_SPF_VOID_LOOKUPS',
+          errorReason: null,
+          checkerVersion: DOMAIN_CHECKER_VERSION,
+          dnsRecords: [dnsRecord],
+        };
+      }
+
       const missingStrictAll = allQualifier === null || allQualifier === '?';
+      const hasNestedIssues =
+        state.lookupErrors.length > 0 || state.voidLookupCount > 0;
+      const isWarning = missingStrictAll || hasNestedIssues;
+
+      let explanation = `Valid SPF record with ${state.totalLookupCount} total recursive DNS lookup(s) and enforcement qualifier.`;
+      let recommendationCode: string | null = null;
+      if (missingStrictAll) {
+        explanation =
+          'SPF record is syntactically valid but lacks a strict -all or ~all enforcement qualifier.';
+        recommendationCode = 'STRENGTHEN_SPF_ALL';
+      } else if (hasNestedIssues) {
+        explanation = `SPF record has ${state.totalLookupCount} lookup(s), with ${state.voidLookupCount} void lookup(s) and ${state.lookupErrors.length} nested DNS error(s).`;
+        recommendationCode = 'REVIEW_SPF_INCLUDES';
+      }
+
       return {
         checkType: this.checkType,
         category: 'SECURITY',
-        logicalStatus: missingStrictAll ? 'WARNING' : 'PASS',
+        logicalStatus: isWarning ? 'WARNING' : 'PASS',
         severity: missingStrictAll ? 'MEDIUM' : 'LOW',
         observedValue: raw,
         expectedCondition:
-          'Valid SPF record with <= 10 DNS lookups and -all or ~all',
+          'Valid SPF record with <= 10 recursive DNS lookups and -all or ~all',
         evidence: {
           spfRecords,
           includes,
+          redirectTarget,
           allQualifier,
           topLevelLookupCount: lookupCount,
+          totalLookupCount: state.totalLookupCount,
+          voidLookupCount: state.voidLookupCount,
+          evaluatedDomains: state.evaluatedDomains,
+          lookupErrors: state.lookupErrors,
+          macroTargetsSkipped: state.macroTargetsSkipped,
+          truncatedAtLimit: state.truncatedAtLimit,
           detectedSenders,
-          note: 'Nested include lookups are not recursively expanded to avoid unbounded DNS queries.',
         },
         source: resolverSource,
         observedAt,
-        explanation: missingStrictAll
-          ? 'SPF record is syntactically valid but lacks a strict -all or ~all enforcement qualifier.'
-          : 'Valid SPF record found with safe top-level lookup count and enforcement qualifier.',
-        recommendationCode: missingStrictAll ? 'STRENGTHEN_SPF_ALL' : null,
+        explanation,
+        recommendationCode,
         errorReason: null,
         checkerVersion: DOMAIN_CHECKER_VERSION,
         dnsRecords: [dnsRecord],
@@ -288,5 +419,96 @@ export class SpfChecker implements DomainChecker {
       if (lower.includes('mailgun.org')) senders.add('mailgun');
     }
     return [...senders];
+  }
+
+  private async evaluateSpfTargets(
+    targets: string[],
+    depth: number,
+    pathDomains: Set<string>,
+    state: SpfRecursiveState,
+    index = 0,
+  ): Promise<void> {
+    if (
+      index >= targets.length ||
+      state.loopDetected ||
+      state.totalLookupCount > 10 ||
+      state.totalLookupCount >= MAX_SPF_EVALUATED_LOOKUPS
+    ) {
+      if (
+        index < targets.length &&
+        !state.loopDetected &&
+        state.totalLookupCount >= MAX_SPF_EVALUATED_LOOKUPS
+      ) {
+        state.truncatedAtLimit = true;
+      }
+      return;
+    }
+
+    if (depth > MAX_SPF_DEPTH) {
+      state.truncatedAtLimit = true;
+      return;
+    }
+
+    await this.evaluateSingleTarget(targets[index], depth, pathDomains, state);
+    await this.evaluateSpfTargets(
+      targets,
+      depth,
+      pathDomains,
+      state,
+      index + 1,
+    );
+  }
+
+  private async evaluateSingleTarget(
+    target: string,
+    depth: number,
+    pathDomains: Set<string>,
+    state: SpfRecursiveState,
+  ): Promise<void> {
+    if (target.includes('%{')) {
+      state.macroTargetsSkipped.push(target);
+      return;
+    }
+
+    if (pathDomains.has(target)) {
+      state.loopDetected = true;
+      state.loopChain = [...pathDomains, target];
+      return;
+    }
+
+    state.evaluatedDomains.push(target);
+    try {
+      const txtRows = await this.dnsResolver.resolveTxt(target);
+      const spf = txtRows
+        .map((chunks) => chunks.join(''))
+        .find((s) => /^v=spf1(\s|$)/i.test(s.trim()));
+
+      if (!spf) {
+        state.voidLookupCount += 1;
+        return;
+      }
+
+      const parsed = parseSpfTokens(spf.trim().split(/\s+/).slice(1));
+      state.totalLookupCount += parsed.lookupCount;
+
+      const childTargets = [
+        ...parsed.includes,
+        ...(parsed.redirectTarget ? [parsed.redirectTarget] : []),
+      ];
+      if (childTargets.length > 0) {
+        const nextPath = new Set(pathDomains);
+        nextPath.add(target);
+        await this.evaluateSpfTargets(childTargets, depth + 1, nextPath, state);
+      }
+    } catch (error) {
+      if (isDnsNotFoundError(error)) {
+        state.voidLookupCount += 1;
+      } else {
+        state.lookupErrors.push({
+          domain: target,
+          reason: getDnsErrorMessage(error),
+        });
+      }
+    }
   }
 }
