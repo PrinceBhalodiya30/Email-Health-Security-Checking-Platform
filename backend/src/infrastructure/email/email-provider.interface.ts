@@ -8,9 +8,13 @@ export interface SendEmailInput {
   correlationId?: string;
 }
 
+export type EmailDeliveryStatus =
+  'SENT' | 'DEV_NOOP' | 'NOT_CONFIGURED' | 'FAILED';
+
 export interface SendEmailResult {
   providerMessageId: string;
   accepted: boolean;
+  status?: EmailDeliveryStatus;
 }
 
 export interface EmailProvider {

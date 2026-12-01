@@ -1,0 +1,368 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpException,
+  HttpStatus,
+  Post,
+  Query,
+  Req,
+  Res,
+  ServiceUnavailableException,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { plainToInstance } from 'class-transformer';
+import { CookieOptions, Request, Response } from 'express';
+import { PrismaService } from '../../../infrastructure/database/prisma.service';
+import { AuthService } from '../application/auth.service';
+import {
+  AuthCaptchaRequiredError,
+  AuthRateLimitError,
+  EmailDeliveryFailedError,
+  EmailDeliveryNotConfiguredError,
+  GoogleOAuthFailedError,
+  GoogleOAuthNotConfiguredError,
+  InvalidEmailError,
+  InvalidMagicLinkError,
+  RefreshTokenReuseError,
+} from '../domain/auth.errors';
+import { AuthenticatedContext, SessionCredentials } from '../domain/auth.types';
+import {
+  ACCESS_COOKIE_NAME,
+  AuthenticatedRequest,
+  AuthGuard,
+  CSRF_COOKIE_NAME,
+  CurrentUser,
+  REFRESH_COOKIE_NAME,
+} from './guards/auth.guard';
+import { CsrfGuard } from './guards/csrf.guard';
+import {
+  AuthUserViewDto,
+  RequestMagicLinkDto,
+  VerifyMagicLinkDto,
+} from './dto/auth.dto';
+
+const OAUTH_STATE_COOKIE = 'ehp_oauth_state';
+
+@ApiTags('auth')
+@Controller('auth')
+export class AuthController {
+  constructor(
+    private readonly authService: AuthService,
+    private readonly configService: ConfigService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  @Post('magic-link')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Request a passwordless magic link and 6-digit code',
+  })
+  async requestMagicLink(
+    @Body() dto: RequestMagicLinkDto,
+    @Req() req: Request,
+  ): Promise<{ message: string }> {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    try {
+      return await this.authService.requestMagicLink({
+        email: dto.email,
+        clientIp,
+        captchaToken: dto.captchaToken,
+      });
+    } catch (error) {
+      if (
+        error instanceof InvalidEmailError ||
+        error instanceof AuthCaptchaRequiredError
+      ) {
+        throw new BadRequestException(error.message);
+      }
+      if (error instanceof AuthRateLimitError) {
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.TOO_MANY_REQUESTS,
+            error: 'Too Many Requests',
+            message: error.message,
+            retryAfterSeconds: error.retryAfterSeconds,
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      if (
+        error instanceof EmailDeliveryNotConfiguredError ||
+        error instanceof EmailDeliveryFailedError
+      ) {
+        throw new ServiceUnavailableException(error.message);
+      }
+      throw error;
+    }
+  }
+
+  @Post('verify')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify a magic-link token or 6-digit OTP code' })
+  async verifyMagicLink(
+    @Body() dto: VerifyMagicLinkDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ user: AuthUserViewDto; csrfToken: string }> {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const userAgent = req.headers['user-agent'] ?? null;
+
+    try {
+      const result = await this.authService.verifyMagicLink({
+        token: dto.token,
+        email: dto.email,
+        otp: dto.otp,
+        clientIp,
+        userAgent,
+      });
+
+      this.setSessionCookies(res, result.credentials);
+
+      const userView = plainToInstance(
+        AuthUserViewDto,
+        {
+          id: result.session.user.id,
+          email: result.session.user.email,
+          name: result.session.user.name,
+          companyName: result.session.user.companyName,
+          platformRole: result.session.user.role,
+          activeOrganisationId: result.session.activeOrganisationId,
+          defaultOrganisationId: result.session.user.defaultOrganisationId,
+          emailVerifiedAt:
+            result.session.user.emailVerifiedAt?.toISOString() ?? null,
+        },
+        { excludeExtraneousValues: true },
+      );
+
+      return { user: userView, csrfToken: result.credentials.csrfToken };
+    } catch (error) {
+      if (
+        error instanceof InvalidMagicLinkError ||
+        error instanceof InvalidEmailError
+      ) {
+        throw new UnauthorizedException(error.message);
+      }
+      throw error;
+    }
+  }
+
+  @Get('google')
+  @ApiOperation({ summary: 'Start Google OAuth 2.0 / OIDC login' })
+  startGoogleOAuth(@Res() res: Response): void {
+    try {
+      const { url, state } = this.authService.buildGoogleOAuthAuthorizeUrl();
+      res.cookie(OAUTH_STATE_COOKIE, state, {
+        ...this.baseCookieOptions(true),
+        path: '/api/auth/google',
+        maxAge: 5 * 60 * 1000,
+      });
+      res.redirect(url);
+    } catch (error) {
+      if (error instanceof GoogleOAuthNotConfiguredError) {
+        throw new ServiceUnavailableException(error.message);
+      }
+      throw error;
+    }
+  }
+
+  @Get('google/callback')
+  @ApiOperation({ summary: 'Handle Google OAuth callback and issue session' })
+  async googleOAuthCallback(
+    @Query('code') code: string | undefined,
+    @Query('state') state: string | undefined,
+    @Req() req: AuthenticatedRequest,
+    @Res() res: Response,
+  ): Promise<void> {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const userAgent = req.headers['user-agent'] ?? null;
+    const expectedState = req.cookies?.[OAUTH_STATE_COOKIE];
+
+    res.clearCookie(OAUTH_STATE_COOKIE, {
+      ...this.baseCookieOptions(true),
+      path: '/api/auth/google',
+    });
+
+    if (!code || !state) {
+      throw new BadRequestException('Missing OAuth code or state.');
+    }
+
+    try {
+      const result = await this.authService.completeGoogleOAuth({
+        code,
+        state,
+        expectedState,
+        clientIp,
+        userAgent,
+      });
+      this.setSessionCookies(res, result.credentials);
+
+      const appUrl = this.configService.get<string>(
+        'APP_PUBLIC_URL',
+        'http://localhost:3001',
+      );
+      res.redirect(`${appUrl.replace(/\/$/, '')}/dashboard`);
+    } catch (error) {
+      if (error instanceof GoogleOAuthNotConfiguredError) {
+        throw new ServiceUnavailableException(error.message);
+      }
+      if (error instanceof GoogleOAuthFailedError) {
+        throw new UnauthorizedException(error.message);
+      }
+      throw error;
+    }
+  }
+
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(CsrfGuard)
+  @ApiOperation({
+    summary: 'Rotate refresh token and issue new session cookies',
+  })
+  async refresh(
+    @Req() req: AuthenticatedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ refreshed: true; csrfToken: string }> {
+    const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
+    if (!refreshToken) {
+      throw new UnauthorizedException('Refresh token is missing.');
+    }
+
+    try {
+      const result = await this.authService.refreshSession(refreshToken);
+      this.setSessionCookies(res, result.credentials);
+      return { refreshed: true, csrfToken: result.credentials.csrfToken };
+    } catch (error) {
+      this.clearSessionCookies(res);
+      if (error instanceof RefreshTokenReuseError) {
+        throw new UnauthorizedException(error.message);
+      }
+      throw error;
+    }
+  }
+
+  @Post('logout')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(AuthGuard, CsrfGuard)
+  @ApiOperation({ summary: 'Revoke current session and clear auth cookies' })
+  async logout(
+    @CurrentUser() user: AuthenticatedContext,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{ loggedOut: true }> {
+    await this.authService.logout(user.sessionId, user.userId);
+    this.clearSessionCookies(res);
+    return { loggedOut: true };
+  }
+
+  @Get('me')
+  @UseGuards(AuthGuard)
+  @ApiOperation({
+    summary: 'Get authenticated user and organisation memberships',
+  })
+  async me(@CurrentUser() ctx: AuthenticatedContext): Promise<AuthUserViewDto> {
+    const userRow = await this.prisma.users.findUniqueOrThrow({
+      where: { id: ctx.userId },
+      include: {
+        organisation_members: {
+          include: {
+            organisations: {
+              select: { id: true, name: true, deleted_at: true },
+            },
+          },
+        },
+      },
+    });
+
+    const memberships = userRow.organisation_members
+      .filter((m) => m.organisations.deleted_at === null)
+      .map((m) => ({
+        organisationId: m.organisation_id,
+        organisationName: m.organisations.name,
+        role: m.role,
+      }));
+
+    return plainToInstance(
+      AuthUserViewDto,
+      {
+        id: userRow.id,
+        email: userRow.email,
+        name: userRow.name,
+        companyName: userRow.company_name,
+        platformRole: userRow.role,
+        activeOrganisationId: ctx.activeOrganisationId,
+        defaultOrganisationId: userRow.default_organisation_id,
+        emailVerifiedAt: userRow.email_verified_at?.toISOString() ?? null,
+        memberships,
+      },
+      { excludeExtraneousValues: true },
+    );
+  }
+
+  private baseCookieOptions(httpOnly: boolean): CookieOptions {
+    const isProd =
+      this.configService.get<string>('NODE_ENV', 'development') ===
+      'production';
+    const domain = this.configService
+      .get<string>('AUTH_COOKIE_DOMAIN', '')
+      .trim();
+
+    return {
+      httpOnly,
+      secure: isProd,
+      sameSite: 'lax',
+      ...(domain ? { domain } : {}),
+    };
+  }
+
+  private setSessionCookies(
+    res: Response,
+    credentials: SessionCredentials,
+  ): void {
+    const accessMinutes = this.configService.get<number>(
+      'AUTH_ACCESS_TOKEN_TTL_MINUTES',
+      15,
+    );
+    const refreshDays = this.configService.get<number>(
+      'AUTH_REFRESH_TOKEN_TTL_DAYS',
+      30,
+    );
+
+    res.cookie(ACCESS_COOKIE_NAME, credentials.accessToken, {
+      ...this.baseCookieOptions(true),
+      path: '/api',
+      maxAge: accessMinutes * 60 * 1000,
+    });
+
+    res.cookie(REFRESH_COOKIE_NAME, credentials.refreshToken, {
+      ...this.baseCookieOptions(true),
+      path: '/api/auth',
+      maxAge: refreshDays * 24 * 3600 * 1000,
+    });
+
+    res.cookie(CSRF_COOKIE_NAME, credentials.csrfToken, {
+      ...this.baseCookieOptions(false),
+      path: '/',
+      maxAge: refreshDays * 24 * 3600 * 1000,
+    });
+  }
+
+  private clearSessionCookies(res: Response): void {
+    res.clearCookie(ACCESS_COOKIE_NAME, {
+      ...this.baseCookieOptions(true),
+      path: '/api',
+    });
+    res.clearCookie(REFRESH_COOKIE_NAME, {
+      ...this.baseCookieOptions(true),
+      path: '/api/auth',
+    });
+    res.clearCookie(CSRF_COOKIE_NAME, {
+      ...this.baseCookieOptions(false),
+      path: '/',
+    });
+  }
+}

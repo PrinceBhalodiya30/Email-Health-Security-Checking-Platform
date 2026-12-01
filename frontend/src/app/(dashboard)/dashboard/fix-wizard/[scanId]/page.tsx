@@ -1,125 +1,258 @@
-import { Download, Info, Lock, ShieldAlert } from 'lucide-react';
+'use client';
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Check, Copy, Loader2, Radar, ShieldAlert } from 'lucide-react';
 import Link from 'next/link';
-import { DashboardSidebar } from '@/components/layout/dashboard-sidebar';
+import { useParams, useRouter } from 'next/navigation';
+import { useState } from 'react';
+import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { useCreatePublicScanMutation } from '@/features/scanner/hooks/use-public-scan';
+import { ApiError, apiRequest } from '@/lib/api/client';
 
-export default async function FixWizardPage({
-  params,
-}: Readonly<{
-  params: Promise<{ scanId: string }>;
-}>) {
-  const { scanId } = await params;
+interface FixPlanStep {
+  id: string;
+  stepOrder: number;
+  title: string;
+  location: string | null;
+  timing: string | null;
+  recordText: string | null;
+  userConfirmed: boolean;
+  technicallyVerified: boolean;
+  requiresRescan: boolean;
+}
+
+interface FixPlanView {
+  id: string;
+  scanId: string;
+  domain: string;
+  headline: string | null;
+  steps: FixPlanStep[];
+}
+
+function FixWizardContent({ scanId }: Readonly<{ scanId: string }>) {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [rescanErr, setRescanErr] = useState<string | null>(null);
+  const rescanMutation = useCreatePublicScanMutation();
+
+  const planQuery = useQuery({
+    queryKey: ['fix-plan', scanId],
+    queryFn: async () => {
+      try {
+        return await apiRequest<FixPlanView>(`/fix-plans/by-scan/${scanId}`);
+      } catch (err: unknown) {
+        if (err instanceof ApiError && err.statusCode === 404) {
+          return apiRequest<FixPlanView>(`/fix-plans/from-scan/${scanId}`, {
+            method: 'POST',
+          });
+        }
+        throw err;
+      }
+    },
+  });
+
+  const toggleStep = useMutation({
+    mutationFn: ({
+      stepId,
+      userConfirmed,
+    }: {
+      stepId: string;
+      userConfirmed: boolean;
+    }) =>
+      apiRequest(`/fix-plans/by-scan/${scanId}/steps/${stepId}`, {
+        method: 'PATCH',
+        body: { userConfirmed },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['fix-plan', scanId] });
+    },
+  });
+
+  const plan = planQuery.data;
+  const confirmedCount =
+    plan?.steps.filter((s) => s.userConfirmed).length ?? 0;
 
   return (
-    <div className="flex min-h-screen flex-col bg-surface-subtle lg:flex-row">
-      <DashboardSidebar />
-
-      <main className="flex-1 px-4 py-8 sm:px-8">
-        <div className="mx-auto max-w-6xl space-y-6">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-            <div>
-              <p className="text-[12px] font-semibold uppercase tracking-wide text-on-surface-muted">
-                Guided Fix Wizard
-              </p>
-              <h1 className="mt-1 font-mono text-[24px] font-bold text-on-surface">
-                Scan {scanId}
-              </h1>
-            </div>
+    <div className="space-y-6">
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <div>
+          <p className="text-[12px] font-semibold uppercase tracking-wide text-on-surface-muted">
+            Guided Fix Wizard
+          </p>
+          <h1 className="mt-1 font-mono text-[24px] font-bold text-on-surface">
+            {plan ? plan.domain : `Scan ${scanId}`}
+          </h1>
+          {plan?.headline && (
+            <p className="mt-1 text-[14px] text-on-surface-subtle">
+              {plan.headline}
+            </p>
+          )}
+        </div>
+        <div className="flex gap-2.5">
+          <Link href="/dashboard">
+            <Button variant="secondary" size="sm">
+              Back to Dashboard
+            </Button>
+          </Link>
+          {plan?.domain ? (
+            <Button
+              size="sm"
+              disabled={rescanMutation.isPending}
+              onClick={async () => {
+                setRescanErr(null);
+                try {
+                  const res = await rescanMutation.mutateAsync({
+                    domain: plan.domain,
+                  });
+                  router.push(`/scans/${res.scanId}`);
+                } catch (err: unknown) {
+                  setRescanErr(
+                    err instanceof Error
+                      ? err.message
+                      : 'Unable to start verification rescan.',
+                  );
+                }
+              }}
+            >
+              <Radar className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {rescanMutation.isPending
+                  ? 'Starting...'
+                  : 'Run Verification Rescan'}
+              </span>
+            </Button>
+          ) : (
             <Link href="/">
-              <Button variant="secondary" size="sm">
-                Back to Public Scanner
-              </Button>
+              <Button size="sm">Run Verification Rescan</Button>
             </Link>
-          </div>
+          )}
+        </div>
+      </div>
 
-          <div className="flex items-start gap-3 rounded-xl border border-warn/30 bg-warn-container p-4 text-[13px] text-on-warn-container">
-            <ShieldAlert
-              className="mt-0.5 h-5 w-5 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              <strong>Manual DNS control:</strong> This wizard guides you
-              step-by-step and never modifies your DNS records automatically.
-              Steps can only become <strong>Verified Resolved</strong> after a
-              real re-scan confirms the change.
-            </span>
-          </div>
+      {rescanErr && (
+        <div
+          role="alert"
+          className="rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container"
+        >
+          {rescanErr}
+        </div>
+      )}
 
-          <div className="flex items-start gap-3 rounded-xl border border-primary/25 bg-primary-container p-4 text-[13px] text-on-primary-container">
-            <Info className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-            <span>
-              Protected Fix Plan &amp; Fix Pack Artifact HTTP endpoints require{' '}
-              <strong>Backend Phase 7/8</strong> authentication and domain
-              ownership guards. No fake remediation state is simulated here.
-            </span>
-          </div>
+      <div className="flex items-start gap-3 rounded-xl border border-warn/30 bg-warn-container p-4 text-[13px] text-on-warn-container">
+        <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+        <span>
+          <strong>Manual DNS control:</strong> Marking a step applied saves your
+          progress ({confirmedCount}/{plan?.steps.length ?? 0} confirmed), but
+          never modifies DNS automatically. Run a new real scan to technically
+          verify fixes.
+        </span>
+      </div>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            {/* Left / Main Column */}
-            <div className="space-y-4 lg:col-span-8">
-              <Card>
-                <div className="flex items-center justify-between">
-                  <h2 className="text-[18px] font-semibold">
-                    Step Lifecycle &amp; Verification Rules
-                  </h2>
-                  <StatusBadge status="NOT_ASSESSED" />
-                </div>
-                <p className="mt-2 text-[14px] text-on-surface-subtle">
-                  When connected to an authenticated scan in Phase 8, ordered
-                  steps appear grouped by timing (<code>NOW</code>,{' '}
-                  <code>THIS_WEEK</code>, <code>LATER</code>), separating{' '}
-                  <strong>User Confirmed</strong> from{' '}
-                  <strong>Verified Resolved</strong>.
-                </p>
-                <div className="mt-4 flex flex-wrap gap-3">
-                  <Button disabled size="sm">
-                    Mark User Confirmed (Phase 8)
-                  </Button>
-                  <Button disabled variant="secondary" size="sm">
-                    Run Verification Re-scan (Phase 8)
-                  </Button>
-                </div>
-              </Card>
-            </div>
-
-            {/* Right Sidebar: Fix Pack Artifacts */}
-            <div className="lg:col-span-4">
-              <Card>
-                <div className="flex items-center gap-2">
-                  <Lock className="h-4 w-4 text-primary" aria-hidden="true" />
-                  <h2 className="text-[18px] font-semibold">
-                    Fix Pack Artifacts
-                  </h2>
-                </div>
-                <p className="mt-2 text-[13px] text-on-surface-subtle">
-                  Supported export formats generated by the backend:{' '}
-                  <code>TXT</code>, <code>CSV</code>, and <code>JSON</code>.
-                </p>
-                <div className="mt-4 space-y-2.5">
-                  {['DNS Records (.txt)', 'Checklist (.csv)', 'Plan (.json)'].map(
-                    (label) => (
-                      <div
-                        key={label}
-                        className="flex items-center justify-between rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2.5 text-[13px]"
-                      >
-                        <span className="font-medium text-on-surface">
-                          {label}
-                        </span>
-                        <Button disabled variant="ghost" size="sm">
-                          <Download className="h-4 w-4" aria-hidden="true" />
-                          <span>Locked</span>
-                        </Button>
-                      </div>
-                    ),
+      {planQuery.isLoading ? (
+        <div className="flex items-center justify-center py-12">
+          <Loader2 className="h-6 w-6 animate-spin text-primary" />
+        </div>
+      ) : planQuery.isError ? (
+        <Card className="border-error/30 bg-error-container text-on-error-container">
+          <p className="text-[14px] font-medium">
+            {planQuery.error instanceof Error
+              ? planQuery.error.message
+              : 'Unable to load Fix Plan for this scan.'}
+          </p>
+        </Card>
+      ) : plan && plan.steps.length === 0 ? (
+        <Card>
+          <p className="text-[14px] text-on-surface-subtle">
+            No remediation steps needed — no FAIL or WARN checks were found in
+            this scan.
+          </p>
+        </Card>
+      ) : (
+        <div className="space-y-4">
+          {plan?.steps.map((step) => (
+            <Card key={step.id}>
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[12px] font-bold text-primary">
+                      STEP {step.stepOrder}
+                    </span>
+                    {step.timing && (
+                      <span className="rounded bg-surface-muted px-2 py-0.5 text-[11px] font-semibold text-on-surface-muted">
+                        {step.timing}
+                      </span>
+                    )}
+                    <StatusBadge
+                      status={step.userConfirmed ? 'INFO' : 'WARN'}
+                    />
+                  </div>
+                  <h3 className="mt-1.5 text-[16px] font-semibold text-on-surface">
+                    {step.title}
+                  </h3>
+                  {step.location && (
+                    <p className="mt-0.5 font-mono text-[12px] text-on-surface-muted">
+                      Target: {step.location}
+                    </p>
                   )}
                 </div>
-              </Card>
-            </div>
-          </div>
+
+                <Button
+                  size="sm"
+                  variant={step.userConfirmed ? 'secondary' : 'primary'}
+                  disabled={toggleStep.isPending}
+                  onClick={() =>
+                    toggleStep.mutate({
+                      stepId: step.id,
+                      userConfirmed: !step.userConfirmed,
+                    })
+                  }
+                >
+                  {step.userConfirmed ? 'Confirmed (Undo)' : 'Mark as Applied'}
+                </Button>
+              </div>
+
+              {step.recordText && (
+                <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-outline-subtle bg-surface-subtle p-3">
+                  <code className="overflow-x-auto font-mono text-[12px] text-on-surface">
+                    {step.recordText}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(step.recordText ?? '');
+                      setCopiedId(step.id);
+                      setTimeout(() => setCopiedId(null), 1500);
+                    }}
+                    className="shrink-0 rounded border border-outline bg-surface p-1.5 text-on-surface-muted hover:text-on-surface cursor-pointer"
+                    aria-label="Copy DNS record"
+                  >
+                    {copiedId === step.id ? (
+                      <Check className="h-3.5 w-3.5 text-pass" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              )}
+            </Card>
+          ))}
         </div>
-      </main>
+      )}
     </div>
+  );
+}
+
+export default function FixWizardPage() {
+  const params = useParams<{ scanId: string }>();
+  const scanId = params?.scanId ?? '';
+
+  return (
+    <DashboardShell>
+      {() => <FixWizardContent scanId={scanId} />}
+    </DashboardShell>
   );
 }

@@ -1,22 +1,70 @@
 const STORAGE_PREFIX = 'domainpulse:scan-token:';
+const PENDING_CLAIM_KEY = 'domainpulse:pending-claim-scan';
+const PENDING_INVITE_KEY = 'domainpulse:pending-invite';
 
 export function saveScanToken(scanId: string, token: string): void {
   if (typeof window === 'undefined') {
     return;
   }
-  window.sessionStorage.setItem(`${STORAGE_PREFIX}${scanId}`, token);
+  window.localStorage.setItem(`${STORAGE_PREFIX}${scanId}`, token);
 }
 
 export function getScanToken(scanId: string): string | null {
   if (typeof window === 'undefined') {
     return null;
   }
-  return window.sessionStorage.getItem(`${STORAGE_PREFIX}${scanId}`);
+  return (
+    window.localStorage.getItem(`${STORAGE_PREFIX}${scanId}`) ??
+    window.sessionStorage.getItem(`${STORAGE_PREFIX}${scanId}`)
+  );
 }
 
 export function removeScanToken(scanId: string): void {
   if (typeof window === 'undefined') {
     return;
   }
+  window.localStorage.removeItem(`${STORAGE_PREFIX}${scanId}`);
   window.sessionStorage.removeItem(`${STORAGE_PREFIX}${scanId}`);
+}
+
+export function savePendingClaimScan(scanId: string): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  window.localStorage.setItem(PENDING_CLAIM_KEY, scanId);
+}
+
+export function getPendingClaimScan(): string | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  return window.localStorage.getItem(PENDING_CLAIM_KEY);
+}
+
+export function clearPendingClaimScan(): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  window.localStorage.removeItem(PENDING_CLAIM_KEY);
+}
+
+export function savePendingInvite(token: string): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  window.localStorage.setItem(PENDING_INVITE_KEY, token);
+}
+
+export function getPendingInvite(): string | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  return window.localStorage.getItem(PENDING_INVITE_KEY);
+}
+
+export function clearPendingInvite(): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  window.localStorage.removeItem(PENDING_INVITE_KEY);
 }

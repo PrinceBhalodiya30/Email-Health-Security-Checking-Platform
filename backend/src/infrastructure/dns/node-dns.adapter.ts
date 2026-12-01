@@ -198,7 +198,9 @@ export class NodeDnsAdapter implements DnsResolver {
     const regex = /"((?:[^"\\]|\\.)*)"/g;
     let match = regex.exec(raw);
     while (match !== null) {
-      segments.push(match[1].replaceAll('\\"', '"').replaceAll('\\\\', '\\'));
+      segments.push(
+        match[1].replaceAll(String.raw`\"`, '"').replaceAll('\\\\', '\\'),
+      );
       match = regex.exec(raw);
     }
     if (segments.length > 0) {

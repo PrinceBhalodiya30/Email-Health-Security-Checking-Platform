@@ -1,0 +1,517 @@
+'use client';
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { DashboardShell } from '@/components/layout/dashboard-shell';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { AuthUser } from '@/features/auth/use-auth';
+import { apiRequest } from '@/lib/api/client';
+
+interface UserSessionItem {
+  id: string;
+  userAgent: string | null;
+  createdAt: string;
+  lastSeenAt: string | null;
+  isCurrent: boolean;
+}
+
+interface OrgMemberItem {
+  id: string;
+  userId: string;
+  email: string;
+  name: string | null;
+  role: 'OWNER' | 'ADMIN' | 'MEMBER' | 'VIEWER';
+}
+
+interface PendingInviteItem {
+  id: string;
+  email: string;
+  role: string;
+  expiresAt: string;
+}
+
+function SettingsContent({
+  user,
+  activeOrgId,
+}: Readonly<{ user: AuthUser; activeOrgId: string }>) {
+  const queryClient = useQueryClient();
+  const activeMembership = user.memberships?.find(
+    (m) => m.organisationId === activeOrgId,
+  );
+  const [name, setName] = useState(user.name ?? '');
+  const [companyName, setCompanyName] = useState(user.companyName ?? '');
+  const [orgNameInput, setOrgNameInput] = useState(
+    activeMembership?.organisationName ?? '',
+  );
+  const [newOrgName, setNewOrgName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<'ADMIN' | 'MEMBER' | 'VIEWER'>(
+    'MEMBER',
+  );
+  const [pendingInvites, setPendingInvites] = useState<PendingInviteItem[]>([]);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setName(user.name ?? '');
+    setCompanyName(user.companyName ?? '');
+  }, [user.name, user.companyName]);
+
+  useEffect(() => {
+    setOrgNameInput(activeMembership?.organisationName ?? '');
+  }, [activeMembership?.organisationName]);
+
+  const sessionsQuery = useQuery({
+    queryKey: ['user-sessions'],
+    queryFn: () => apiRequest<UserSessionItem[]>('/users/me/sessions'),
+  });
+
+  const membersQuery = useQuery({
+    queryKey: ['org-members', activeOrgId],
+    queryFn: () =>
+      apiRequest<OrgMemberItem[]>(`/organisations/${activeOrgId}/members`),
+  });
+
+  const saveProfile = useMutation({
+    mutationFn: () =>
+      apiRequest('/users/me', {
+        method: 'PATCH',
+        body: {
+          ...(name.trim() ? { name: name.trim() } : {}),
+          ...(companyName.trim() ? { companyName: companyName.trim() } : {}),
+        },
+      }),
+    onSuccess: () => {
+      setErrMsg(null);
+      setStatusMsg('Profile updated.');
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    },
+    onError: (e: unknown) => {
+      setErrMsg(e instanceof Error ? e.message : 'Failed to save profile.');
+    },
+  });
+
+  const revokeSession = useMutation({
+    mutationFn: (sessionId: string) =>
+      apiRequest(`/users/me/sessions/${sessionId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      setErrMsg(null);
+      setStatusMsg('Session revoked.');
+      void queryClient.invalidateQueries({ queryKey: ['user-sessions'] });
+    },
+    onError: (e: unknown) => {
+      setStatusMsg(null);
+      setErrMsg(e instanceof Error ? e.message : 'Failed to revoke session.');
+    },
+  });
+
+  const createOrg = useMutation({
+    mutationFn: () =>
+      apiRequest('/organisations', {
+        method: 'POST',
+        body: { name: newOrgName.trim() },
+      }),
+    onSuccess: () => {
+      setErrMsg(null);
+      setStatusMsg('Organisation created.');
+      setNewOrgName('');
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    },
+    onError: (e: unknown) => {
+      setErrMsg(e instanceof Error ? e.message : 'Failed to create org.');
+    },
+  });
+
+  const inviteMember = useMutation({
+    mutationFn: () =>
+      apiRequest<PendingInviteItem>(`/organisations/${activeOrgId}/invitations`, {
+        method: 'POST',
+        body: { email: inviteEmail.trim(), role: inviteRole },
+      }),
+    onSuccess: (created) => {
+      setErrMsg(null);
+      setStatusMsg('Invitation created and queued.');
+      setInviteEmail('');
+      setPendingInvites((prev) => [created, ...prev]);
+    },
+    onError: (e: unknown) => {
+      setErrMsg(e instanceof Error ? e.message : 'Invitation failed.');
+    },
+  });
+
+  const revokeInvite = useMutation({
+    mutationFn: (invitationId: string) =>
+      apiRequest(
+        `/organisations/${activeOrgId}/invitations/${invitationId}/revoke`,
+        { method: 'POST' },
+      ),
+    onSuccess: (_, invitationId) => {
+      setErrMsg(null);
+      setStatusMsg('Invitation revoked.');
+      setPendingInvites((prev) => prev.filter((inv) => inv.id !== invitationId));
+    },
+    onError: (e: unknown) => {
+      setStatusMsg(null);
+      setErrMsg(e instanceof Error ? e.message : 'Failed to revoke invitation.');
+    },
+  });
+
+  const renameOrg = useMutation({
+    mutationFn: () =>
+      apiRequest(`/organisations/${activeOrgId}`, {
+        method: 'PATCH',
+        body: { name: orgNameInput.trim() },
+      }),
+    onSuccess: () => {
+      setErrMsg(null);
+      setStatusMsg('Organisation renamed.');
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    },
+    onError: (e: unknown) => {
+      setStatusMsg(null);
+      setErrMsg(
+        e instanceof Error ? e.message : 'Failed to rename organisation.',
+      );
+    },
+  });
+
+  const updateMemberRole = useMutation({
+    mutationFn: ({
+      memberId,
+      role,
+    }: {
+      memberId: string;
+      role: 'OWNER' | 'ADMIN' | 'MEMBER' | 'VIEWER';
+    }) =>
+      apiRequest(`/organisations/${activeOrgId}/members/${memberId}`, {
+        method: 'PATCH',
+        body: { role },
+      }),
+    onSuccess: () => {
+      setErrMsg(null);
+      setStatusMsg('Member role updated.');
+      void queryClient.invalidateQueries({ queryKey: ['org-members', activeOrgId] });
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    },
+    onError: (e: unknown) => {
+      setStatusMsg(null);
+      setErrMsg(e instanceof Error ? e.message : 'Failed to update role.');
+    },
+  });
+
+  const removeMember = useMutation({
+    mutationFn: (memberId: string) =>
+      apiRequest(`/organisations/${activeOrgId}/members/${memberId}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      setErrMsg(null);
+      setStatusMsg('Member removed from organisation.');
+      void queryClient.invalidateQueries({ queryKey: ['org-members', activeOrgId] });
+    },
+    onError: (e: unknown) => {
+      setStatusMsg(null);
+      setErrMsg(e instanceof Error ? e.message : 'Failed to remove member.');
+    },
+  });
+
+  const sessions = sessionsQuery.data ?? [];
+  const members = membersQuery.data ?? [];
+  const currentRole =
+    user.memberships?.find((m) => m.organisationId === activeOrgId)?.role ??
+    'VIEWER';
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-[28px] font-bold text-on-surface">
+          Organisation &amp; Account Settings
+        </h1>
+        <p className="mt-1 text-[14px] text-on-surface-subtle">
+          Manage your profile, active sessions, and organisation team members.
+        </p>
+      </div>
+
+      {errMsg && (
+        <div className="rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container">
+          {errMsg}
+        </div>
+      )}
+      {statusMsg && (
+        <div className="rounded-lg border border-pass/30 bg-pass-container p-3 text-[13px] text-on-pass-container">
+          {statusMsg}
+        </div>
+      )}
+
+      {/* Profile */}
+      <Card>
+        <h2 className="text-[16px] font-semibold text-on-surface">Profile</h2>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveProfile.mutate();
+          }}
+          className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3"
+        >
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Full Name"
+            className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px]"
+          />
+          <input
+            type="text"
+            value={companyName}
+            onChange={(e) => setCompanyName(e.target.value)}
+            placeholder="Store / Company Name"
+            className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px]"
+          />
+          <Button type="submit" disabled={saveProfile.isPending}>
+            {saveProfile.isPending ? 'Saving...' : 'Save Profile'}
+          </Button>
+        </form>
+      </Card>
+
+      {/* Active Sessions */}
+      <Card>
+        <h2 className="text-[16px] font-semibold text-on-surface">
+          Active Sessions
+        </h2>
+        <div className="mt-3 space-y-2">
+          {sessions.map((s) => (
+            <div
+              key={s.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-subtle px-4 py-2.5 text-[13px]"
+            >
+              <div>
+                <p className="font-medium text-on-surface">
+                  {s.userAgent || 'Browser Session'}{' '}
+                  {s.isCurrent && (
+                    <span className="ml-1 rounded bg-primary-container px-2 py-0.5 text-[11px] font-semibold text-on-primary-container">
+                      Current
+                    </span>
+                  )}
+                </p>
+                <p className="text-[11px] text-on-surface-muted">
+                  Created {new Date(s.createdAt).toLocaleString()}
+                </p>
+              </div>
+              {!s.isCurrent && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => revokeSession.mutate(s.id)}
+                >
+                  Revoke
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      {/* Organisation Members & Invitations */}
+      <Card>
+        <h2 className="text-[16px] font-semibold text-on-surface">
+          Organisation Members
+        </h2>
+        <div className="mt-3 space-y-2">
+          {members.map((m) => (
+            <div
+              key={m.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-subtle px-4 py-2.5 text-[13px]"
+            >
+              <div>
+                <p className="font-medium text-on-surface">
+                  {m.name || m.email}
+                  {m.userId === user.id && (
+                    <span className="ml-1.5 rounded bg-primary-container px-2 py-0.5 text-[11px] font-semibold text-on-primary-container">
+                      You
+                    </span>
+                  )}
+                </p>
+                <p className="text-[12px] text-on-surface-muted">{m.email}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                {currentRole === 'OWNER' && m.userId !== user.id ? (
+                  <select
+                    aria-label={`Role for ${m.email}`}
+                    value={m.role}
+                    disabled={updateMemberRole.isPending}
+                    onChange={(e) =>
+                      updateMemberRole.mutate({
+                        memberId: m.id,
+                        role: e.target.value as
+                          | 'OWNER'
+                          | 'ADMIN'
+                          | 'MEMBER'
+                          | 'VIEWER',
+                      })
+                    }
+                    className="rounded border border-outline bg-surface px-2.5 py-1 font-mono text-[12px] font-semibold text-on-surface"
+                  >
+                    <option value="OWNER">OWNER</option>
+                    <option value="ADMIN">ADMIN</option>
+                    <option value="MEMBER">MEMBER</option>
+                    <option value="VIEWER">VIEWER</option>
+                  </select>
+                ) : (
+                  <span className="rounded bg-surface-muted px-2.5 py-1 font-mono text-[12px] font-semibold text-on-surface">
+                    {m.role}
+                  </span>
+                )}
+
+                {(currentRole === 'OWNER' || currentRole === 'ADMIN') &&
+                  m.userId !== user.id && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={removeMember.isPending}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Remove ${m.email} from this organisation?`,
+                          )
+                        ) {
+                          removeMember.mutate(m.id);
+                        }
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            inviteMember.mutate();
+          }}
+          className="mt-5 grid grid-cols-1 gap-3 border-t border-outline-subtle pt-4 sm:grid-cols-3"
+        >
+          <input
+            type="email"
+            required
+            value={inviteEmail}
+            onChange={(e) => setInviteEmail(e.target.value)}
+            placeholder="teammate@mystore.com"
+            className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px]"
+          />
+          <select
+            aria-label="Invitation role"
+            value={inviteRole}
+            onChange={(e) =>
+              setInviteRole(e.target.value as 'ADMIN' | 'MEMBER' | 'VIEWER')
+            }
+            className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px]"
+          >
+            <option value="ADMIN">ADMIN</option>
+            <option value="MEMBER">MEMBER</option>
+            <option value="VIEWER">VIEWER</option>
+          </select>
+          <Button type="submit" disabled={inviteMember.isPending}>
+            {inviteMember.isPending ? 'Inviting...' : 'Invite Member'}
+          </Button>
+        </form>
+
+        {pendingInvites.length > 0 && (
+          <div className="mt-4 space-y-2 border-t border-outline-subtle pt-4">
+            <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
+              Sent This Session
+            </p>
+            {pendingInvites.map((inv) => (
+              <div
+                key={inv.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-subtle px-3 py-2 text-[13px]"
+              >
+                <div>
+                  <span className="font-medium text-on-surface">{inv.email}</span>
+                  <span className="ml-2 font-mono text-[11px] text-on-surface-muted">
+                    {inv.role}
+                  </span>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={revokeInvite.isPending}
+                  onClick={() => revokeInvite.mutate(inv.id)}
+                >
+                  Revoke
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {/* Rename Active Organisation */}
+      {(currentRole === 'OWNER' || currentRole === 'ADMIN') && (
+        <Card>
+          <h2 className="text-[16px] font-semibold text-on-surface">
+            Rename Active Organisation
+          </h2>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              renameOrg.mutate();
+            }}
+            className="mt-4 flex flex-col gap-3 sm:flex-row"
+          >
+            <input
+              type="text"
+              required
+              value={orgNameInput}
+              onChange={(e) => setOrgNameInput(e.target.value)}
+              placeholder="Organisation Name"
+              className="flex-1 rounded-lg border border-outline bg-surface px-3 py-2 text-[13px]"
+            />
+            <Button type="submit" disabled={renameOrg.isPending}>
+              {renameOrg.isPending ? 'Saving...' : 'Rename Organisation'}
+            </Button>
+          </form>
+        </Card>
+      )}
+
+      {/* Create New Organisation */}
+      <Card>
+        <h2 className="text-[16px] font-semibold text-on-surface">
+          Create Additional Organisation
+        </h2>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            createOrg.mutate();
+          }}
+          className="mt-4 flex flex-col gap-3 sm:flex-row"
+        >
+          <input
+            type="text"
+            required
+            value={newOrgName}
+            onChange={(e) => setNewOrgName(e.target.value)}
+            placeholder="New Storefront Organisation"
+            className="flex-1 rounded-lg border border-outline bg-surface px-3 py-2 text-[13px]"
+          />
+          <Button type="submit" disabled={createOrg.isPending}>
+            {createOrg.isPending ? 'Creating...' : 'Create Organisation'}
+          </Button>
+        </form>
+      </Card>
+    </div>
+  );
+}
+
+export default function SettingsPage() {
+  return (
+    <DashboardShell>
+      {({ user, activeOrgId }) => (
+        <SettingsContent user={user} activeOrgId={activeOrgId} />
+      )}
+    </DashboardShell>
+  );
+}

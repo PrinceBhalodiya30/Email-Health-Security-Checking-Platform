@@ -21,11 +21,23 @@ export function getApiBaseUrl(): string {
   return normalized;
 }
 
+export function getCsrfTokenFromCookie(): string | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const match = document.cookie
+    .split(';')
+    .map((c) => c.trim())
+    .find((c) => c.startsWith('ehp_csrf='));
+  return match ? decodeURIComponent(match.slice('ehp_csrf='.length)) : null;
+}
+
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
   scanToken?: string;
   signal?: AbortSignal;
+  skipAuthRefresh?: boolean;
 }
 
 export async function apiRequest<T>(
@@ -34,6 +46,7 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${getApiBaseUrl()}${normalizedPath}`;
+  const method = options.method ?? 'GET';
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
@@ -46,13 +59,32 @@ export async function apiRequest<T>(
     headers['X-Scan-Token'] = options.scanToken;
   }
 
+  if (method !== 'GET') {
+    const csrf = getCsrfTokenFromCookie();
+    if (csrf) {
+      headers['X-CSRF-Token'] = csrf;
+    }
+  }
+
   const response = await fetch(url, {
-    method: options.method ?? 'GET',
+    method,
     headers,
+    credentials: 'include',
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     signal: options.signal,
     cache: 'no-store',
   });
+
+  if (
+    response.status === 401 &&
+    !options.skipAuthRefresh &&
+    !normalizedPath.startsWith('/auth/')
+  ) {
+    const refreshed = await tryRefreshSession();
+    if (refreshed) {
+      return apiRequest<T>(path, { ...options, skipAuthRefresh: true });
+    }
+  }
 
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
@@ -79,4 +111,22 @@ export async function apiRequest<T>(
   }
 
   return (await response.json()) as T;
+}
+
+async function tryRefreshSession(): Promise<boolean> {
+  try {
+    const csrf = getCsrfTokenFromCookie();
+    const res = await fetch(`${getApiBaseUrl()}/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        Accept: 'application/json',
+        ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+      },
+      cache: 'no-store',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }

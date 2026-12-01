@@ -13,7 +13,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: 'MX @',
     category: 'DELIVERY',
     description:
-      'Confirms mail exchanger routing and redundant hosts so customer replies and bounces are handled.',
+      'Shows where your store receives incoming emails (like customer replies and order bounces) so messages never get lost.',
   },
   {
     checkType: 'SPF',
@@ -21,7 +21,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: 'v=spf1 TXT',
     category: 'SECURITY',
     description:
-      'Verifies authorized sending servers, DNS lookup limits (<= 10), and enforcement qualifier.',
+      'Lists which email services (like Shopify, Klaviyo, or Google) are allowed to send emails using your store domain.',
   },
   {
     checkType: 'DKIM',
@@ -29,7 +29,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: '_domainkey TXT',
     category: 'SECURITY',
     description:
-      'Checks common mail-provider selectors for valid cryptographic public keys (never guesses missing keys).',
+      'Adds a digital signature to your outgoing emails so Gmail and Outlook know the message truly came from your store.',
   },
   {
     checkType: 'DMARC',
@@ -37,7 +37,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: '_dmarc TXT',
     category: 'SECURITY',
     description:
-      'Verifies monitoring or enforcement (p=none, quarantine, reject) to stop storefront domain spoofing.',
+      'Tells inbox providers to block or quarantine fake phishing emails when scammers try to impersonate your store.',
   },
   {
     checkType: 'MTA_STS',
@@ -45,7 +45,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: '_mta-sts + HTTPS',
     category: 'DELIVERY',
     description:
-      'Validates strict TLS transport policy DNS TXT record and reachable HTTPS policy file.',
+      'Requires encrypted TLS connections when other mail servers deliver email to your domain, preventing eavesdropping.',
   },
   {
     checkType: 'TLS_RPT',
@@ -53,7 +53,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: '_smtp._tls TXT',
     category: 'DELIVERY',
     description:
-      'Checks reporting configuration for external mail servers to notify you of TLS failures.',
+      'Provides an address where other mail servers can send alerts if encrypted email delivery to your store fails.',
   },
   {
     checkType: 'DNSSEC',
@@ -61,7 +61,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: 'Validating DoH',
     category: 'SECURITY',
     description:
-      'Assesses cryptographic DNS signature validation when a validating DoH resolver is configured.',
+      'Digitally signs your domain DNS records so attackers cannot secretly redirect your website or email traffic.',
   },
   {
     checkType: 'CAA',
@@ -69,7 +69,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: 'CAA @',
     category: 'SECURITY',
     description:
-      'Checks which Certificate Authorities are authorized to issue TLS certificates for your domain.',
+      'Restricts which SSL certificate providers are allowed to issue HTTPS certificates for your store domain.',
   },
   {
     checkType: 'BLOCKLISTS',
@@ -77,7 +77,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: 'DNSBL',
     category: 'DELIVERY',
     description:
-      'Queries configured DNSBL providers for your mail-host IPs to detect reputation issues.',
+      'Checks whether your store mail or web server IP is flagged on public spam blacklists that send emails to spam.',
   },
   {
     checkType: 'LOOKALIKE_DOMAINS',
@@ -85,7 +85,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: 'Typo / TLD sample',
     category: 'SECURITY',
     description:
-      'Samples bounded typo and homoglyph variants for active DNS records indicating impersonation risk.',
+      'Checks a small sample of typo or alternate-ending domains (like .co or .net) to spot potential brand impersonation.',
   },
   {
     checkType: 'FORGOTTEN_SERVICES',
@@ -93,7 +93,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: 'Subdomain CNAMEs',
     category: 'SECURITY',
     description:
-      'Checks standard subdomains for CNAMEs pointing to NXDOMAIN targets (takeover risk).',
+      'Checks if old subdomains still point to deleted third-party services that attackers could claim and hijack.',
   },
   {
     checkType: 'DOMAIN_EXPIRY',
@@ -101,8 +101,11 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: 'RDAP',
     category: 'SECURITY',
     description:
-      'Checks domain registration expiration date via official RDAP bootstrap endpoints.',
+      'Checks when your domain registration expires so your storefront and store emails never go offline unexpectedly.',
   },
 ];
+
+export const CHECK_METADATA_BY_TYPE: Record<string, CheckMetadata> =
+  Object.fromEntries(DIAGNOSTIC_CHECKS.map((item) => [item.checkType, item]));
 
 export const QUICK_TRY_DOMAINS = ['shopify.com', 'cloudflare.com', 'example.com'];

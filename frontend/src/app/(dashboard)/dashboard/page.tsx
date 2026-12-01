@@ -1,135 +1,483 @@
-import { Info, Radar, Search } from 'lucide-react';
+'use client';
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  CheckCircle2,
+  FileText,
+  KeyRound,
+  Link2,
+  Radar,
+  Search,
+  Wrench,
+} from 'lucide-react';
 import Link from 'next/link';
-import { DashboardSidebar } from '@/components/layout/dashboard-sidebar';
+import { useState } from 'react';
+import { DashboardShell } from '@/components/layout/dashboard-shell';
+import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { apiRequest } from '@/lib/api/client';
+
+interface ScanHistoryItem {
+  scanId: string;
+  domain: string;
+  domainId: string | null;
+  status: string;
+  scoreTotal: number | null;
+  scoreDelivery: number | null;
+  scoreSecurity: number | null;
+  grade: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+interface ScanHistoryResponse {
+  items: ScanHistoryItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+interface ManagedDomainSummary {
+  id: string;
+  name: string;
+  isVerified: boolean;
+}
+
+interface AlertsSummary {
+  total: number;
+}
+
+function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) {
+  const queryClient = useQueryClient();
+  const [domainFilter, setDomainFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [gradeFilter, setGradeFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [claimScanId, setClaimScanId] = useState('');
+  const [claimToken, setClaimToken] = useState('');
+  const [claimMsg, setClaimMsg] = useState<string | null>(null);
+  const [claimErr, setClaimErr] = useState<string | null>(null);
+
+  const params = new URLSearchParams({
+    organisationId: activeOrgId,
+    limit: '20',
+    page: String(page),
+  });
+  if (domainFilter.trim()) params.set('domain', domainFilter.trim());
+  if (statusFilter) params.set('status', statusFilter);
+  if (gradeFilter) params.set('grade', gradeFilter);
+
+  const scansQuery = useQuery({
+    queryKey: ['scans', activeOrgId, domainFilter, statusFilter, gradeFilter, page],
+    queryFn: () => apiRequest<ScanHistoryResponse>(`/scans?${params.toString()}`),
+  });
+
+  const domainsQuery = useQuery({
+    queryKey: ['domains', activeOrgId],
+    queryFn: () =>
+      apiRequest<ManagedDomainSummary[]>(`/organisations/${activeOrgId}/domains`),
+  });
+
+  const alertsQuery = useQuery({
+    queryKey: ['alerts-count', activeOrgId],
+    queryFn: () =>
+      apiRequest<AlertsSummary>(
+        `/organisations/${activeOrgId}/notifications/alerts?status=PENDING&limit=1`,
+      ),
+  });
+
+  const claimMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ scanId: string; alreadyClaimed: boolean }>(
+        `/scans/${encodeURIComponent(claimScanId.trim())}/claim`,
+        {
+          method: 'POST',
+          body: {
+            capabilityToken: claimToken.trim(),
+            organisationId: activeOrgId,
+          },
+        },
+      ),
+    onSuccess: (res) => {
+      setClaimErr(null);
+      setClaimMsg(
+        res.alreadyClaimed
+          ? 'Scan was already claimed into this workspace.'
+          : 'Scan claimed and saved to your organisation history.',
+      );
+      setClaimScanId('');
+      setClaimToken('');
+      void queryClient.invalidateQueries({ queryKey: ['scans', activeOrgId] });
+    },
+    onError: (err: unknown) => {
+      setClaimMsg(null);
+      setClaimErr(err instanceof Error ? err.message : 'Unable to claim scan.');
+    },
+  });
+
+  const linkDomainMutation = useMutation({
+    mutationFn: ({ scanId, domainId }: { scanId: string; domainId: string }) =>
+      apiRequest(`/scans/${scanId}/link-domain`, {
+        method: 'POST',
+        body: { domainId },
+      }),
+    onSuccess: () => {
+      setClaimErr(null);
+      setClaimMsg('Scan linked to managed domain.');
+      void queryClient.invalidateQueries({ queryKey: ['scans', activeOrgId] });
+    },
+    onError: (err: unknown) => {
+      setClaimMsg(null);
+      setClaimErr(err instanceof Error ? err.message : 'Unable to link domain.');
+    },
+  });
+
+  const scans = scansQuery.data?.items ?? [];
+  const domains = domainsQuery.data ?? [];
+  const verifiedDomains = domains.filter((d) => d.isVerified).length;
+  const scoredScans = scans.filter((s) => typeof s.scoreTotal === 'number');
+  const avgScore =
+    scoredScans.length > 0
+      ? Math.round(
+          scoredScans.reduce((acc, s) => acc + (s.scoreTotal ?? 0), 0) /
+            scoredScans.length,
+        )
+      : null;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="text-[28px] font-bold text-on-surface">
+            Workspace Overview &amp; Scan History
+          </h1>
+          <p className="mt-1 text-[14px] text-on-surface-subtle">
+            Claimed scans, managed domains, and email security posture for your
+            organisation.
+          </p>
+        </div>
+        <div className="flex gap-2.5">
+          <Link href="/dashboard/domains">
+            <Button variant="secondary" size="sm">
+              Manage Domains
+            </Button>
+          </Link>
+          <Link href="/">
+            <Button size="sm">
+              <Radar className="h-4 w-4" aria-hidden="true" />
+              <span>Run New Scan</span>
+            </Button>
+          </Link>
+        </div>
+      </div>
+
+      {/* KPI Row */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Card>
+          <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
+            Managed Domains
+          </p>
+          <p className="mt-2 text-[28px] font-bold text-on-surface">
+            {domains.length}
+          </p>
+          <p className="mt-1 text-[12px] text-on-surface-subtle">
+            {verifiedDomains} DNS-verified
+          </p>
+        </Card>
+        <Card>
+          <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
+            Avg Health Score
+          </p>
+          <p className="mt-2 text-[28px] font-bold text-on-surface">
+            {avgScore !== null ? `${avgScore}/100` : '—'}
+          </p>
+          <p className="mt-1 text-[12px] text-on-surface-subtle">
+            Across {scoredScans.length} scored scan(s)
+          </p>
+        </Card>
+        <Card>
+          <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
+            Claimed Scans
+          </p>
+          <p className="mt-2 text-[28px] font-bold text-on-surface">
+            {scansQuery.data?.total ?? 0}
+          </p>
+          <p className="mt-1 text-[12px] text-on-surface-subtle">
+            Saved to organisation
+          </p>
+        </Card>
+        <Card>
+          <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
+            Pending Alerts
+          </p>
+          <p className="mt-2 text-[28px] font-bold text-on-surface">
+            {alertsQuery.data?.total ?? 0}
+          </p>
+          <Link
+            href="/dashboard/notifications"
+            className="mt-1 inline-block text-[12px] font-semibold text-primary hover:underline"
+          >
+            View alerts →
+          </Link>
+        </Card>
+      </div>
+
+      {/* Claim Anonymous Scan Card */}
+      <Card>
+        <div className="flex items-center gap-2">
+          <KeyRound className="h-4 w-4 text-primary" aria-hidden="true" />
+          <h2 className="text-[16px] font-semibold text-on-surface">
+            Claim an Anonymous Public Scan
+          </h2>
+        </div>
+        <p className="mt-1 text-[13px] text-on-surface-subtle">
+          Paste the Scan ID and Capability Token from a public scan to save it
+          permanently to this organisation.
+        </p>
+
+        {claimErr && (
+          <div className="mt-3 rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container">
+            {claimErr}
+          </div>
+        )}
+        {claimMsg && (
+          <div className="mt-3 flex items-center gap-2 rounded-lg border border-pass/30 bg-pass-container p-3 text-[13px] text-on-pass-container">
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{claimMsg}</span>
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            claimMutation.mutate();
+          }}
+          className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3"
+        >
+          <input
+            type="text"
+            required
+            value={claimScanId}
+            onChange={(e) => setClaimScanId(e.target.value)}
+            placeholder="Scan ID (UUID)"
+            className="rounded-lg border border-outline bg-surface px-3 py-2 font-mono text-[13px] text-on-surface focus:border-primary focus:outline-none"
+          />
+          <input
+            type="text"
+            required
+            value={claimToken}
+            onChange={(e) => setClaimToken(e.target.value)}
+            placeholder="Capability Token (X-Scan-Token)"
+            className="rounded-lg border border-outline bg-surface px-3 py-2 font-mono text-[13px] text-on-surface focus:border-primary focus:outline-none"
+          />
+          <Button
+            type="submit"
+            disabled={claimMutation.isPending}
+            className="w-full sm:w-auto"
+          >
+            {claimMutation.isPending ? 'Claiming...' : 'Claim Scan'}
+          </Button>
+        </form>
+      </Card>
+
+      {/* Scan History Table */}
+      <Card className="p-0 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle px-5 py-4">
+          <h2 className="text-[16px] font-semibold text-on-surface">
+            Saved Scan History
+          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex items-center">
+              <Search
+                className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-on-surface-muted"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={domainFilter}
+                onChange={(e) => {
+                  setDomainFilter(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Filter domain..."
+                className="rounded-lg border border-outline bg-surface py-1.5 pl-8 pr-3 text-[13px] text-on-surface focus:border-primary focus:outline-none"
+              />
+            </div>
+            <select
+              aria-label="Filter by status"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              className="rounded-lg border border-outline bg-surface px-2.5 py-1.5 text-[13px] text-on-surface"
+            >
+              <option value="">All Statuses</option>
+              <option value="COMPLETE">COMPLETE</option>
+              <option value="PARTIAL">PARTIAL</option>
+              <option value="FAILED">FAILED</option>
+            </select>
+            <select
+              aria-label="Filter by grade"
+              value={gradeFilter}
+              onChange={(e) => {
+                setGradeFilter(e.target.value);
+                setPage(1);
+              }}
+              className="rounded-lg border border-outline bg-surface px-2.5 py-1.5 text-[13px] text-on-surface"
+            >
+              <option value="">All Grades</option>
+              {['A', 'B', 'C', 'D', 'E', 'F'].map((g) => (
+                <option key={g} value={g}>
+                  Grade {g}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-[13px]">
+            <thead className="border-b border-outline-subtle bg-surface-subtle text-[11px] font-semibold uppercase text-on-surface-muted">
+              <tr>
+                <th className="px-5 py-3">Domain</th>
+                <th className="px-5 py-3">Score / Grade</th>
+                <th className="px-5 py-3">Status</th>
+                <th className="px-5 py-3">Date</th>
+                <th className="px-5 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-outline-subtle">
+              {scans.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={5}
+                    className="px-5 py-10 text-center text-on-surface-muted"
+                  >
+                    No claimed scans yet. Run a public scan and claim it above
+                    to track history here.
+                  </td>
+                </tr>
+              ) : (
+                scans.map((scan) => {
+                  const matchedDomain = !scan.domainId
+                    ? domains.find(
+                        (d) => d.name.toLowerCase() === scan.domain.toLowerCase(),
+                      )
+                    : undefined;
+
+                  return (
+                    <tr key={scan.scanId} className="hover:bg-surface-subtle/60">
+                      <td className="px-5 py-3.5 font-mono font-semibold text-on-surface">
+                        <div className="flex items-center gap-2">
+                          <span>{scan.domain}</span>
+                          {scan.domainId && (
+                            <Link
+                              href={`/dashboard/domains/${scan.domainId}`}
+                              className="rounded bg-primary-container px-1.5 py-0.5 font-sans text-[10px] font-semibold text-on-primary-container hover:underline"
+                            >
+                              Managed
+                            </Link>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5 font-mono">
+                        {scan.scoreTotal !== null
+                          ? `${scan.scoreTotal}/100 (${scan.grade ?? '—'})`
+                          : '—'}
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <StatusBadge
+                          status={
+                            scan.status === 'COMPLETE'
+                              ? 'PASS'
+                              : scan.status === 'PARTIAL'
+                                ? 'WARN'
+                                : 'FAIL'
+                          }
+                        />
+                      </td>
+                      <td className="px-5 py-3.5 text-on-surface-subtle">
+                        {new Date(scan.createdAt).toLocaleDateString()}
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        <div className="inline-flex items-center gap-2">
+                          {matchedDomain && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={linkDomainMutation.isPending}
+                              onClick={() =>
+                                linkDomainMutation.mutate({
+                                  scanId: scan.scanId,
+                                  domainId: matchedDomain.id,
+                                })
+                              }
+                            >
+                              <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Link Domain</span>
+                            </Button>
+                          )}
+                          <Link href={`/dashboard/scans/${scan.scanId}`}>
+                            <Button size="sm" variant="secondary">
+                              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>View Report</span>
+                            </Button>
+                          </Link>
+                          <Link href={`/dashboard/fix-wizard/${scan.scanId}`}>
+                            <Button size="sm" variant="secondary">
+                              <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Fix Wizard</span>
+                            </Button>
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {(scansQuery.data?.total ?? 0) > 20 && (
+          <div className="flex items-center justify-between border-t border-outline-subtle px-5 py-3 text-[13px]">
+            <span className="text-on-surface-muted">
+              Page {page} of {Math.ceil((scansQuery.data?.total ?? 0) / 20)} (
+              {scansQuery.data?.total ?? 0} total)
+            </span>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={page * 20 >= (scansQuery.data?.total ?? 0)}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
 
 export default function DashboardHistoryPage() {
   return (
-    <div className="flex min-h-screen flex-col bg-surface-subtle lg:flex-row">
-      <DashboardSidebar />
-
-      <main className="flex-1 px-4 py-8 sm:px-8">
-        <div className="mx-auto max-w-6xl space-y-6">
-          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-            <div>
-              <h1 className="text-[28px] font-bold text-on-surface">
-                Scan History
-              </h1>
-              <p className="mt-1 text-[14px] text-on-surface-subtle">
-                Organisation-isolated scan history, saved domains, and posture
-                tracking.
-              </p>
-            </div>
-            <Link href="/">
-              <Button size="sm">
-                <Radar className="h-4 w-4" aria-hidden="true" />
-                <span>Run Public Scan</span>
-              </Button>
-            </Link>
-          </div>
-
-          <div className="flex items-start gap-3 rounded-xl border border-primary/25 bg-primary-container p-4 text-[14px] text-on-primary-container">
-            <Info className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-            <div>
-              <p className="font-semibold">
-                Authenticated Dashboard Pending Backend Phase 7 &amp; 8
-              </p>
-              <p className="mt-0.5 text-[13px]">
-                Tenant-isolated <code>ReportHistoryService</code> is prepared in
-                the backend, and will connect here once Phase 7 magic-link
-                authentication and Phase 8 domain ownership guards are enabled.
-              </p>
-            </div>
-          </div>
-
-          {/* KPI Summary Row */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Card>
-              <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
-                Saved Domains
-              </p>
-              <p className="mt-2 text-[28px] font-bold text-on-surface">—</p>
-            </Card>
-            <Card>
-              <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
-                Avg Security Score
-              </p>
-              <p className="mt-2 text-[28px] font-bold text-on-surface">—</p>
-            </Card>
-            <Card>
-              <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
-                Open High Findings
-              </p>
-              <p className="mt-2 text-[28px] font-bold text-on-surface">—</p>
-            </Card>
-            <Card>
-              <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
-                Monitored Domains
-              </p>
-              <p className="mt-2 text-[28px] font-bold text-on-surface">—</p>
-            </Card>
-          </div>
-
-          {/* Filter Bar */}
-          <Card className="p-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-              <div className="relative flex items-center lg:col-span-2">
-                <Search
-                  className="pointer-events-none absolute left-3 h-4 w-4 text-on-surface-muted"
-                  aria-hidden="true"
-                />
-                <input
-                  type="text"
-                  disabled
-                  placeholder="Filter by domain (e.g. shop.example.com)"
-                  className="w-full rounded-lg border border-outline bg-surface-muted py-2 pl-9 pr-3 text-[13px] text-on-surface-muted"
-                />
-              </div>
-              <select
-                disabled
-                aria-label="Filter by status"
-                className="rounded-lg border border-outline bg-surface-muted px-3 py-2 text-[13px] text-on-surface-muted"
-              >
-                <option>All Statuses</option>
-              </select>
-              <select
-                disabled
-                aria-label="Filter by grade"
-                className="rounded-lg border border-outline bg-surface-muted px-3 py-2 text-[13px] text-on-surface-muted"
-              >
-                <option>All Grades</option>
-              </select>
-              <select
-                disabled
-                aria-label="Sort scans"
-                className="rounded-lg border border-outline bg-surface-muted px-3 py-2 text-[13px] text-on-surface-muted"
-              >
-                <option>Newest First</option>
-              </select>
-            </div>
-          </Card>
-
-          {/* Empty / Unauthenticated State */}
-          <Card className="py-12 text-center">
-            <h2 className="text-[18px] font-semibold text-on-surface">
-              Sign in Required to View Organisation Scan History
-            </h2>
-            <p className="mx-auto mt-2 max-w-lg text-[14px] text-on-surface-subtle">
-              Scan history is strictly isolated per authenticated organisation.
-              Meanwhile, you can run any number of free public domain scans.
-            </p>
-            <div className="mt-6 flex justify-center gap-3">
-              <Link href="/">
-                <Button>Go to Public Scanner</Button>
-              </Link>
-              <Link href="/login">
-                <Button variant="secondary">Sign In</Button>
-              </Link>
-            </div>
-          </Card>
-        </div>
-      </main>
-    </div>
+    <DashboardShell>
+      {({ activeOrgId }) => (
+        <DashboardOverviewContent activeOrgId={activeOrgId} />
+      )}
+    </DashboardShell>
   );
 }

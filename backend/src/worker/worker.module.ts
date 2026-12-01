@@ -7,10 +7,17 @@ import { EmailModule } from '../infrastructure/email/email.module';
 import { QueueModule } from '../infrastructure/queue/queue.module';
 import { RedisModule } from '../infrastructure/redis/redis.module';
 import { SecurityModule } from '../infrastructure/security/security.module';
+import { AuthModule } from '../modules/auth/auth.module';
+import { DomainsModule } from '../modules/domains/domains.module';
+import { MonitoringModule } from '../modules/monitoring/monitoring.module';
+import { NotificationsModule } from '../modules/notifications/notifications.module';
+import { OrganisationsModule } from '../modules/organisations/organisations.module';
 import { PUBLIC_SCAN_REPOSITORY } from '../modules/public-scans/domain/public-scan.repository.port';
 import { PrismaPublicScanRepository } from '../modules/public-scans/infrastructure/prisma-public-scan.repository';
 import { ScannerModule } from '../modules/scanner/scanner.module';
 import { DiagnosticsProcessor } from './processors/diagnostics.processor';
+import { MonitoringProcessor } from './processors/monitoring.processor';
+import { NotificationsProcessor } from './processors/notifications.processor';
 import { PublicScanProcessor } from './processors/public-scan.processor';
 import { RecurringJobsScheduler } from './schedulers/recurring-jobs.scheduler';
 
@@ -31,6 +38,11 @@ import { RecurringJobsScheduler } from './schedulers/recurring-jobs.scheduler';
     DnsModule,
     SecurityModule,
     ScannerModule,
+    AuthModule,
+    OrganisationsModule,
+    DomainsModule,
+    NotificationsModule,
+    MonitoringModule,
   ],
   providers: [
     {
@@ -39,6 +51,8 @@ import { RecurringJobsScheduler } from './schedulers/recurring-jobs.scheduler';
     },
     DiagnosticsProcessor,
     PublicScanProcessor,
+    MonitoringProcessor,
+    NotificationsProcessor,
     RecurringJobsScheduler,
   ],
 })

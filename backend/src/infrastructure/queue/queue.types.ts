@@ -22,3 +22,23 @@ export interface RunPublicScanPayload extends BaseJobPayload {
 export interface CleanupExpiredScansPayload extends BaseJobPayload {
   batchSize: number;
 }
+
+export interface MonitoringScanTickPayload extends BaseJobPayload {
+  batchSize: number;
+}
+
+export interface RunMonitoringDomainPayload extends BaseJobPayload {
+  monitoringDomainId: string;
+  domainId: string;
+  organisationId: string;
+  domain: string;
+}
+
+export interface SendAlertEmailPayload extends BaseJobPayload {
+  notificationLogId: string;
+  alertId: string;
+  userId: string;
+  email: string;
+  subject: string;
+  textBody: string;
+}

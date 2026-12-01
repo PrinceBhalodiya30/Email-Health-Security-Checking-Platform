@@ -1,22 +1,66 @@
 'use client';
 
+import { useQueryClient } from '@tanstack/react-query';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Info, Mail, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Info, Loader2, Mail, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { PublicFooter } from '@/components/layout/public-footer';
 import { PublicNavbar } from '@/components/layout/public-navbar';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { useAuthSession } from '@/features/auth/use-auth';
+import { getApiBaseUrl } from '@/lib/api/client';
+import {
+  getPendingClaimScan,
+  getPendingInvite,
+  savePendingClaimScan,
+  savePendingInvite,
+} from '@/lib/auth/scan-token-store';
 
 const loginSchema = z.object({
-  email: z.string().trim().email('Enter a valid work email address'),
+  email: z.string().trim().email('Enter a valid email address'),
 });
 
 type LoginValues = z.infer<typeof loginSchema>;
 
-export default function MagicLinkLoginPage() {
+function LoginContent() {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const searchParams = useSearchParams();
+  const tokenParam = searchParams.get('token');
+  const inviteParam = searchParams.get('invite');
+  const claimParam = searchParams.get('claim');
+  const authQuery = useAuthSession();
+
+  const [hasPendingInvite, setHasPendingInvite] = useState(false);
+  const [hasPendingClaim, setHasPendingClaim] = useState(false);
+  const [submittedEmail, setSubmittedEmail] = useState<string | null>(null);
+  const [otp, setOtp] = useState('');
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (inviteParam) {
+      savePendingInvite(inviteParam);
+    }
+    if (claimParam) {
+      savePendingClaimScan(claimParam);
+    }
+    setHasPendingInvite(Boolean(inviteParam || getPendingInvite()));
+    setHasPendingClaim(Boolean(claimParam || getPendingClaimScan()));
+  }, [inviteParam, claimParam]);
+
+  useEffect(() => {
+    if (authQuery.data && !tokenParam) {
+      router.replace('/dashboard');
+    }
+  }, [authQuery.data, tokenParam, router]);
+
   const {
     register,
     handleSubmit,
@@ -26,78 +70,266 @@ export default function MagicLinkLoginPage() {
     defaultValues: { email: '' },
   });
 
-  const onSubmit = () => {
-    // Authentication endpoints are implemented in Backend Phase 7.
+  useEffect(() => {
+    if (!tokenParam) {
+      return;
+    }
+
+    let cancelled = false;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+
+    fetch(`${getApiBaseUrl()}/auth/verify`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: tokenParam }),
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as {
+            message?: string;
+          };
+          throw new Error(body.message || 'Invalid or expired magic link.');
+        }
+        if (!cancelled) {
+          await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+          await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+      router.push('/dashboard');
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setErrorMessage(
+            err instanceof Error ? err.message : 'Magic link verification failed.',
+          );
+          setIsSubmitting(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tokenParam, router, queryClient]);
+
+  const onSubmitEmail = async (values: LoginValues) => {
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/auth/magic-link`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: values.email }),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as {
+        message?: string;
+      };
+      if (!res.ok) {
+        throw new Error(body.message || 'Unable to send sign-in link.');
+      }
+
+      setSubmittedEmail(values.email);
+      setStatusMessage(
+        body.message ||
+          'If your email address is eligible, a sign-in link and 6-digit code have been sent.',
+      );
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to send sign-in link.',
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
+  const onVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!submittedEmail || otp.trim().length !== 6) {
+      setErrorMessage('Enter the 6-digit verification code from your email.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setErrorMessage(null);
+
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/auth/verify`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: submittedEmail, otp: otp.trim() }),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as {
+        message?: string;
+      };
+      if (!res.ok) {
+        throw new Error(body.message || 'Invalid or expired verification code.');
+      }
+
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+      router.push('/dashboard');
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Verification failed.',
+      );
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <Card variant="elevated" className="w-full max-w-md">
+      <div className="text-center">
+        <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-primary-container text-primary">
+          <ShieldCheck className="h-6 w-6" aria-hidden="true" />
+        </span>
+        <h1 className="mt-4 text-[24px] font-bold text-on-surface">
+          Sign in to your Email Security Workspace
+        </h1>
+        <p className="mt-2 text-[14px] text-on-surface-subtle">
+          Continue with Google or get a one-time link &amp; 6-digit code in your
+          inbox.
+        </p>
+      </div>
+
+      {(hasPendingInvite || hasPendingClaim) && (
+        <div className="mt-4 flex items-start gap-2 rounded-lg border border-primary/30 bg-primary-container/60 p-3 text-[13px] text-on-primary-container">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            {hasPendingInvite
+              ? 'Sign in to accept your organisation invitation.'
+              : 'Sign in to save and claim your scan report into your workspace.'}
+          </span>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div
+          role="alert"
+          className="mt-4 rounded-lg border border-error/30 bg-error-container p-3 text-[13px] font-medium text-on-error-container"
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      {statusMessage && (
+        <div className="mt-4 flex items-start gap-2 rounded-lg border border-pass/30 bg-pass-container p-3 text-[13px] text-on-pass-container">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{statusMessage}</span>
+        </div>
+      )}
+
+      <div className="mt-6">
+        <a
+          href={`${getApiBaseUrl()}/auth/google`}
+          className="flex w-full items-center justify-center gap-2 rounded-lg border border-outline bg-surface px-4 py-2.5 text-[14px] font-semibold text-on-surface transition-colors hover:bg-surface-subtle"
+        >
+          Continue with Google
+        </a>
+      </div>
+
+      <div className="my-5 flex items-center gap-3 text-[12px] text-on-surface-muted">
+        <span className="h-px flex-1 bg-outline-subtle" />
+        <span>OR</span>
+        <span className="h-px flex-1 bg-outline-subtle" />
+      </div>
+
+      {!submittedEmail ? (
+        <form
+          onSubmit={handleSubmit(onSubmitEmail)}
+          noValidate
+          className="space-y-4"
+        >
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-semibold text-on-surface">
+              Work or Store Email Address
+            </span>
+            <div className="relative flex items-center">
+              <Mail
+                className="pointer-events-none absolute left-3.5 h-4 w-4 text-on-surface-muted"
+                aria-hidden="true"
+              />
+              <input
+                type="email"
+                placeholder="founder@yourstore.com"
+                {...register('email')}
+                className="w-full rounded-lg border border-outline bg-surface py-2.5 pl-10 pr-4 text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+              />
+            </div>
+            {errors.email && (
+              <span className="text-[12px] font-medium text-error">
+                {errors.email.message}
+              </span>
+            )}
+          </label>
+
+          <Button type="submit" disabled={isSubmitting} className="w-full">
+            {isSubmitting ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Sending...
+              </>
+            ) : (
+              'Continue with Email'
+            )}
+          </Button>
+        </form>
+      ) : (
+        <form onSubmit={onVerifyOtp} className="space-y-4">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-semibold text-on-surface">
+              6-Digit Verification Code
+            </span>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              value={otp}
+              onChange={(e) => setOtp(e.target.value)}
+              placeholder="123456"
+              className="w-full rounded-lg border border-outline bg-surface px-4 py-2.5 text-center font-mono text-[18px] tracking-widest text-on-surface placeholder:text-on-surface-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+            />
+          </label>
+          <Button type="submit" disabled={isSubmitting} className="w-full">
+            {isSubmitting ? 'Verifying...' : 'Verify Code & Sign In'}
+          </Button>
+          <button
+            type="button"
+            onClick={() => {
+              setSubmittedEmail(null);
+              setOtp('');
+              setStatusMessage(null);
+            }}
+            className="w-full text-center text-[13px] font-medium text-primary hover:underline cursor-pointer"
+          >
+            Use a different email
+          </button>
+        </form>
+      )}
+
+      <div className="mt-6 border-t border-outline-subtle pt-4 text-center text-[13px] text-on-surface-muted">
+        Want to check a domain now?{' '}
+        <Link href="/" className="font-semibold text-primary hover:underline">
+          Run a free public scan
+        </Link>
+      </div>
+    </Card>
+  );
+}
+
+export default function MagicLinkLoginPage() {
   return (
     <div className="flex min-h-screen flex-col">
       <PublicNavbar />
 
       <main className="flex flex-1 items-center justify-center bg-surface-subtle px-4 py-16">
-        <Card variant="elevated" className="w-full max-w-md">
-          <div className="text-center">
-            <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-primary-container text-primary">
-              <ShieldCheck className="h-6 w-6" aria-hidden="true" />
-            </span>
-            <h1 className="mt-4 text-[24px] font-bold text-on-surface">
-              Sign in to your Email Security Workspace
-            </h1>
-            <p className="mt-2 text-[14px] text-on-surface-subtle">
-              We&apos;ll send a one-time magic link to your inbox — no password
-              needed.
-            </p>
-          </div>
-
-          <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-primary/20 bg-primary-container p-3.5 text-[13px] text-on-primary-container">
-            <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>
-              Passwordless magic-link authentication endpoints are scheduled for{' '}
-              <strong>Backend Phase 7</strong>. Anonymous domain scanning is
-              live right now without an account.
-            </span>
-          </div>
-
-          <form
-            onSubmit={handleSubmit(onSubmit)}
-            noValidate
-            className="mt-6 space-y-4"
-          >
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[13px] font-semibold text-on-surface">
-                Work Email Address
-              </span>
-              <div className="relative flex items-center">
-                <Mail
-                  className="pointer-events-none absolute left-3.5 h-4 w-4 text-on-surface-muted"
-                  aria-hidden="true"
-                />
-                <input
-                  type="email"
-                  placeholder="founder@yourstore.com"
-                  {...register('email')}
-                  className="w-full rounded-lg border border-outline bg-surface py-2.5 pl-10 pr-4 text-[14px] text-on-surface placeholder:text-on-surface-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                />
-              </div>
-              {errors.email && (
-                <span className="text-[12px] font-medium text-error">
-                  {errors.email.message}
-                </span>
-              )}
-            </label>
-
-            <Button type="submit" disabled className="w-full">
-              Send Magic Link (Available in Phase 7)
-            </Button>
-          </form>
-
-          <div className="mt-6 border-t border-outline-subtle pt-4 text-center text-[13px] text-on-surface-muted">
-            Want to check a domain now?{' '}
-            <Link href="/" className="font-semibold text-primary hover:underline">
-              Run a free public scan
-            </Link>
-          </div>
-        </Card>
+        <Suspense fallback={<Card className="w-full max-w-md p-8" />}>
+          <LoginContent />
+        </Suspense>
       </main>
 
       <PublicFooter />

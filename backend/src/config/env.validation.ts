@@ -49,7 +49,10 @@ export class EnvironmentVariables {
   @IsOptional()
   CORS_ORIGINS?: string;
 
-  @Transform(({ value }) => value === true || value === 'true')
+  @Transform(({ obj, key }) => {
+    const raw = (obj as Record<string, unknown>)[key];
+    return raw === true || raw === 'true';
+  })
   @IsBoolean()
   @IsOptional()
   TRUST_PROXY: boolean = false;
@@ -89,7 +92,10 @@ export class EnvironmentVariables {
   @IsOptional()
   PUBLIC_SCAN_REUSE_WINDOW_MINUTES: number = 0;
 
-  @Transform(({ value }) => value === true || value === 'true')
+  @Transform(({ obj, key }) => {
+    const raw = (obj as Record<string, unknown>)[key];
+    return raw === true || raw === 'true';
+  })
   @IsBoolean()
   @IsOptional()
   CAPTCHA_ENABLED: boolean = false;
@@ -104,6 +110,10 @@ export class EnvironmentVariables {
   @Max(30000)
   @IsOptional()
   DNS_TIMEOUT_MS: number = 5000;
+
+  @IsString()
+  @IsOptional()
+  DNS_FALLBACK_SERVERS?: string;
 
   @Type(() => Number)
   @IsInt()
@@ -121,7 +131,10 @@ export class EnvironmentVariables {
   DKIM_SELECTORS: string =
     'default,google,selector1,selector2,k1,s1,s2,dkim,mail,zoho';
 
-  @Transform(({ value }) => value === true || value === 'true')
+  @Transform(({ obj, key }) => {
+    const raw = (obj as Record<string, unknown>)[key];
+    return raw === undefined ? true : raw === true || raw === 'true';
+  })
   @IsBoolean()
   @IsOptional()
   RDAP_ENABLED: boolean = true;
@@ -147,6 +160,87 @@ export class EnvironmentVariables {
   @IsString()
   @IsOptional()
   DOH_DNSSEC_URL: string = '';
+
+  // Phase 7: Authentication, OAuth, Email Delivery & Disposable Email Policy
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(120)
+  @IsOptional()
+  AUTH_MAGIC_LINK_TTL_MINUTES: number = 15;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(5)
+  @Max(120)
+  @IsOptional()
+  AUTH_ACCESS_TOKEN_TTL_MINUTES: number = 15;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(90)
+  @IsOptional()
+  AUTH_REFRESH_TOKEN_TTL_DAYS: number = 30;
+
+  @IsString()
+  @IsOptional()
+  AUTH_COOKIE_DOMAIN?: string;
+
+  @IsString()
+  @IsOptional()
+  APP_PUBLIC_URL: string = 'http://localhost:3001';
+
+  @IsString()
+  @IsOptional()
+  API_PUBLIC_URL: string = 'http://localhost:3000';
+
+  @IsString()
+  @IsOptional()
+  SMTP_HOST?: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(65535)
+  @IsOptional()
+  SMTP_PORT: number = 587;
+
+  @Transform(({ obj, key }) => {
+    const raw = (obj as Record<string, unknown>)[key];
+    return raw === true || raw === 'true';
+  })
+  @IsBoolean()
+  @IsOptional()
+  SMTP_SECURE: boolean = false;
+
+  @IsString()
+  @IsOptional()
+  SMTP_USER?: string;
+
+  @IsString()
+  @IsOptional()
+  SMTP_PASS?: string;
+
+  @IsString()
+  @IsOptional()
+  SMTP_FROM: string = 'no-reply@emailhealth.local';
+
+  @IsString()
+  @IsOptional()
+  GOOGLE_CLIENT_ID?: string;
+
+  @IsString()
+  @IsOptional()
+  GOOGLE_CLIENT_SECRET?: string;
+
+  @IsString()
+  @IsOptional()
+  GOOGLE_REDIRECT_URI?: string;
+
+  @IsString()
+  @IsOptional()
+  DISPOSABLE_EMAIL_FALLBACK_POLICY: string = 'ALLOW_WITH_RATE_LIMIT';
 }
 
 export function validateEnv(

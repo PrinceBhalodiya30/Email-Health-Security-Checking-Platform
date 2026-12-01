@@ -2,6 +2,8 @@ import { JobsOptions } from 'bullmq';
 
 export const DIAGNOSTICS_QUEUE = 'diagnostics';
 export const PUBLIC_SCANS_QUEUE = 'public-scans';
+export const MONITORING_QUEUE = 'monitoring';
+export const NOTIFICATIONS_QUEUE = 'notifications';
 
 export const DIAGNOSTICS_JOBS = {
   PING: 'diagnostics.ping',
@@ -11,6 +13,15 @@ export const DIAGNOSTICS_JOBS = {
 export const PUBLIC_SCAN_JOBS = {
   RUN_PUBLIC_SCAN: 'public-scan.run',
   CLEANUP_EXPIRED_SCANS: 'public-scan.cleanup',
+} as const;
+
+export const MONITORING_JOBS = {
+  SCAN_TICK: 'monitoring.scan-tick',
+  RUN_DOMAIN_CHECK: 'monitoring.run-domain',
+} as const;
+
+export const NOTIFICATION_JOBS = {
+  SEND_ALERT_EMAIL: 'notifications.send-alert-email',
 } as const;
 
 export const DEFAULT_WORKER_CONCURRENCY = 5;

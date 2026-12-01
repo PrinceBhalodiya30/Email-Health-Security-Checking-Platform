@@ -1,0 +1,58 @@
+'use client';
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'next/navigation';
+import { apiRequest } from '@/lib/api/client';
+
+export interface AuthMembership {
+  organisationId: string;
+  organisationName: string;
+  role: 'OWNER' | 'ADMIN' | 'MEMBER' | 'VIEWER';
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string | null;
+  companyName: string | null;
+  platformRole: string;
+  activeOrganisationId: string | null;
+  defaultOrganisationId: string | null;
+  emailVerifiedAt: string | null;
+  memberships?: AuthMembership[];
+}
+
+export function useAuthSession() {
+  return useQuery<AuthUser>({
+    queryKey: ['auth', 'me'],
+    queryFn: () => apiRequest<AuthUser>('/auth/me'),
+    retry: false,
+    staleTime: 60_000,
+  });
+}
+
+export function useSwitchOrganisationMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (orgId: string) =>
+      apiRequest<{ activeOrganisationId: string; role: string }>(
+        `/organisations/${orgId}/switch`,
+        { method: 'POST' },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries();
+    },
+  });
+}
+
+export function useLogoutMutation() {
+  const queryClient = useQueryClient();
+  const router = useRouter();
+  return useMutation({
+    mutationFn: () => apiRequest<{ loggedOut: true }>('/auth/logout', { method: 'POST' }),
+    onSuccess: () => {
+      queryClient.clear();
+      router.push('/login');
+    },
+  });
+}

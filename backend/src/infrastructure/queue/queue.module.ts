@@ -5,6 +5,8 @@ import { buildBullmqConnectionOptions } from '../redis/redis.config';
 import {
   DEFAULT_QUEUE_JOB_OPTIONS,
   DIAGNOSTICS_QUEUE,
+  MONITORING_QUEUE,
+  NOTIFICATIONS_QUEUE,
   PUBLIC_SCANS_QUEUE,
 } from './queue.constants';
 import { QueueHealthService } from './queue-health.service';
@@ -30,6 +32,14 @@ import { QueueHealthService } from './queue-health.service';
       },
       {
         name: PUBLIC_SCANS_QUEUE,
+        defaultJobOptions: DEFAULT_QUEUE_JOB_OPTIONS,
+      },
+      {
+        name: MONITORING_QUEUE,
+        defaultJobOptions: DEFAULT_QUEUE_JOB_OPTIONS,
+      },
+      {
+        name: NOTIFICATIONS_QUEUE,
         defaultJobOptions: DEFAULT_QUEUE_JOB_OPTIONS,
       },
     ),

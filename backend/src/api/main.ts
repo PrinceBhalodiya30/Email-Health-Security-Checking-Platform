@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import cookieParser from 'cookie-parser';
 import * as express from 'express';
 import { StructuredLoggerService } from '../common/logger/structured-logger.service';
 import { parseCorsOrigins } from '../config/app.config';
@@ -24,6 +25,7 @@ async function bootstrap(): Promise<void> {
     app.set('trust proxy', 1);
   }
 
+  app.use(cookieParser());
   app.use(express.json({ limit: '100kb' }));
   app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 

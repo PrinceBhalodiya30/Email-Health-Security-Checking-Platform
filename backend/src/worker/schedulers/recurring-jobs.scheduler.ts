@@ -1,14 +1,17 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import {
   DIAGNOSTICS_JOBS,
   DIAGNOSTICS_QUEUE,
+  MONITORING_JOBS,
+  MONITORING_QUEUE,
   PUBLIC_SCAN_JOBS,
   PUBLIC_SCANS_QUEUE,
 } from '../../infrastructure/queue/queue.constants';
 import {
   CleanupExpiredScansPayload,
+  MonitoringScanTickPayload,
   RecurringHeartbeatPayload,
 } from '../../infrastructure/queue/queue.types';
 import { RedisService } from '../../infrastructure/redis/redis.service';
@@ -17,6 +20,8 @@ export const DIAGNOSTICS_HEARTBEAT_SCHEDULER_ID =
   'diagnostics-heartbeat-scheduler';
 export const PUBLIC_SCANS_CLEANUP_SCHEDULER_ID =
   'public-scans-cleanup-scheduler';
+export const MONITORING_SCAN_TICK_SCHEDULER_ID =
+  'monitoring-scan-tick-scheduler';
 
 /**
  * Worker-only recurring job scheduler.
@@ -32,6 +37,9 @@ export class RecurringJobsScheduler implements OnModuleInit {
     @InjectQueue(PUBLIC_SCANS_QUEUE)
     private readonly publicScansQueue: Queue,
     private readonly redisService: RedisService,
+    @Optional()
+    @InjectQueue(MONITORING_QUEUE)
+    private readonly monitoringQueue?: Queue,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -78,6 +86,23 @@ export class RecurringJobsScheduler implements OnModuleInit {
         data: cleanupPayload,
       },
     );
+
+    if (this.monitoringQueue) {
+      const monitoringTickPayload: MonitoringScanTickPayload = {
+        correlationId: 'scheduled-monitoring-tick',
+        idempotencyKey: MONITORING_SCAN_TICK_SCHEDULER_ID,
+        requestedAt: new Date().toISOString(),
+        batchSize: 25,
+      };
+      await this.monitoringQueue.upsertJobScheduler(
+        MONITORING_SCAN_TICK_SCHEDULER_ID,
+        { every: 15 * 60 * 1_000 },
+        {
+          name: MONITORING_JOBS.SCAN_TICK,
+          data: monitoringTickPayload,
+        },
+      );
+    }
 
     this.logger.log(
       `Registered recurring schedulers "${DIAGNOSTICS_HEARTBEAT_SCHEDULER_ID}" and "${PUBLIC_SCANS_CLEANUP_SCHEDULER_ID}"`,

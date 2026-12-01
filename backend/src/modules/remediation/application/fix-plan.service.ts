@@ -1,0 +1,219 @@
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { PrismaService } from '../../../infrastructure/database/prisma.service';
+import {
+  mapPrismaFindingToDomain,
+  mapPrismaScanCheckToDomain,
+} from '../../public-scans/infrastructure/public-scan.prisma-mapper';
+import { FixWizardGeneratorService } from './fix-wizard-generator.service';
+
+@Injectable()
+export class FixPlanService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly fixWizardGenerator: FixWizardGeneratorService,
+  ) {}
+
+  async createOrGetFixPlan(scanId: string, userId: string) {
+    const scan = await this.loadAuthorizedScan(scanId, userId, true);
+
+    const existing = await this.prisma.fix_plans.findUnique({
+      where: { scan_id: scan.id },
+      include: {
+        fix_plan_steps: { orderBy: { step_order: 'asc' } },
+      },
+    });
+
+    if (existing) {
+      return this.mapPlan(existing, scan.normalized_domain);
+    }
+
+    const checks = scan.scan_checks.map(mapPrismaScanCheckToDomain);
+    const findings = scan.findings.map(mapPrismaFindingToDomain);
+    const generated = this.fixWizardGenerator.generateFromScan({
+      scanId: scan.id,
+      domain: scan.normalized_domain,
+      checks: checks.map((c) => ({
+        checkType: c.checkType,
+        status: c.status,
+        observedValue: c.observedValue,
+        summary: c.summary,
+        recommendationCode: c.recommendationCode,
+        evidence: c.evidenceSummary,
+      })),
+      findings: findings.map((f) => ({
+        checkType: f.checkType,
+        severity: f.severity,
+        title: f.title,
+        detail: f.detail,
+      })),
+    });
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const plan = await tx.fix_plans.create({
+        data: {
+          scan_id: scan.id,
+          user_id: userId,
+          dns_host: null,
+          platforms: [],
+          headline: generated.headline,
+        },
+      });
+
+      if (generated.steps.length > 0) {
+        await tx.fix_plan_steps.createMany({
+          data: generated.steps.map((s) => ({
+            fix_plan_id: plan.id,
+            step_order: s.stepOrder,
+            title: s.title,
+            location: s.location,
+            timing: s.timing,
+            record_text: s.recordText,
+            unlocked: false,
+          })),
+        });
+      }
+
+      return tx.fix_plans.findUniqueOrThrow({
+        where: { id: plan.id },
+        include: {
+          fix_plan_steps: { orderBy: { step_order: 'asc' } },
+        },
+      });
+    });
+
+    return this.mapPlan(created, scan.normalized_domain);
+  }
+
+  async getFixPlan(scanId: string, userId: string) {
+    const scan = await this.loadAuthorizedScan(scanId, userId, false);
+    const plan = await this.prisma.fix_plans.findUnique({
+      where: { scan_id: scan.id },
+      include: {
+        fix_plan_steps: { orderBy: { step_order: 'asc' } },
+      },
+    });
+    if (!plan) {
+      throw new NotFoundException('Fix plan not found for this scan.');
+    }
+
+    return this.mapPlan(plan, scan.normalized_domain);
+  }
+
+  async updateStepProgress(
+    scanId: string,
+    stepId: string,
+    userId: string,
+    userConfirmed: boolean,
+  ) {
+    const scan = await this.loadAuthorizedScan(scanId, userId, true);
+    const plan = await this.prisma.fix_plans.findUnique({
+      where: { scan_id: scan.id },
+    });
+    if (!plan) {
+      throw new NotFoundException('Fix plan not found for this scan.');
+    }
+
+    const updated = await this.prisma.fix_plan_steps.updateMany({
+      where: { id: stepId, fix_plan_id: plan.id },
+      data: { unlocked: userConfirmed },
+    });
+    if (updated.count === 0) {
+      throw new NotFoundException('Fix step not found.');
+    }
+
+    return {
+      stepId,
+      userConfirmed,
+      technicallyVerified: false,
+      requiresRescan: true,
+    };
+  }
+
+  private async loadAuthorizedScan(
+    scanId: string,
+    userId: string,
+    requireWrite: boolean,
+  ) {
+    const scan = await this.prisma.scans.findUnique({
+      where: { id: scanId },
+      include: {
+        scan_checks: { orderBy: { check_type: 'asc' } },
+        findings: {
+          orderBy: { created_at: 'asc' },
+          include: { scan_checks: { select: { check_type: true } } },
+        },
+      },
+    });
+
+    if (!scan || !scan.organisation_id) {
+      throw new NotFoundException('Authorised scan not found.');
+    }
+
+    const member = await this.prisma.organisation_members.findFirst({
+      where: {
+        organisation_id: scan.organisation_id,
+        user_id: userId,
+        organisations: { deleted_at: null },
+      },
+      select: { role: true },
+    });
+
+    if (!member) {
+      throw new ForbiddenException('You do not have access to this scan.');
+    }
+
+    if (requireWrite && member.role === 'VIEWER') {
+      throw new ForbiddenException(
+        'Viewers cannot modify Fix Wizard progress.',
+      );
+    }
+
+    return scan;
+  }
+
+  private mapPlan(
+    plan: {
+      id: string;
+      scan_id: string;
+      dns_host: string | null;
+      platforms: string[];
+      headline: string | null;
+      created_at: Date;
+      fix_plan_steps: Array<{
+        id: string;
+        step_order: number;
+        title: string;
+        location: string | null;
+        timing: string | null;
+        record_text: string | null;
+        unlocked: boolean;
+      }>;
+    },
+    domain: string,
+  ) {
+    return {
+      id: plan.id,
+      scanId: plan.scan_id,
+      domain,
+      dnsHost: plan.dns_host,
+      platforms: plan.platforms,
+      headline: plan.headline,
+      createdAt: plan.created_at.toISOString(),
+      steps: plan.fix_plan_steps.map((s) => ({
+        id: s.id,
+        stepOrder: s.step_order,
+        title: s.title,
+        location: s.location,
+        timing: s.timing,
+        recordText: s.record_text,
+        userConfirmed: s.unlocked,
+        technicallyVerified: false,
+        requiresRescan: true,
+      })),
+    };
+  }
+}

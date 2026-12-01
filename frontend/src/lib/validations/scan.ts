@@ -11,16 +11,36 @@ function trimTrailingDots(value: string): string {
   return result;
 }
 
+function normalizeDomainInput(value: string): string {
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed || trimmed.includes('@')) {
+    return trimmed;
+  }
+
+  let candidate = trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      candidate = new URL(trimmed).hostname;
+    } catch {
+      candidate = trimmed.replace(/^https?:\/\//i, '');
+    }
+  }
+
+  // Strip any path, query, fragment, or port if pasted without a scheme
+  candidate = candidate.split('/')[0]?.split('?')[0]?.split('#')[0]?.split(':')[0] ?? '';
+  return trimTrailingDots(candidate);
+}
+
 export const domainScanSchema = z.object({
   domain: z
     .string()
     .trim()
     .min(3, 'Enter a valid domain such as shop.example.com')
     .max(253, 'Domain is too long')
-    .transform((val) => trimTrailingDots(val.toLowerCase()))
+    .transform((val) => normalizeDomainInput(val))
     .refine(
-      (val) => !val.includes('://') && !val.includes('/') && !val.includes('@'),
-      'Enter a bare domain only (without https://, paths, or @)',
+      (val) => !val.includes('@'),
+      'Enter a domain name, not an email address (without @)',
     )
     .refine(
       (val) => DOMAIN_REGEX.test(val),

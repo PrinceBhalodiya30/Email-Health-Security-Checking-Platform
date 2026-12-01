@@ -1,0 +1,230 @@
+'use client';
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowRight, Globe, Plus, Trash2 } from 'lucide-react';
+import Link from 'next/link';
+import { useState } from 'react';
+import { DashboardShell } from '@/components/layout/dashboard-shell';
+import { StatusBadge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { apiRequest } from '@/lib/api/client';
+
+interface ManagedDomain {
+  id: string;
+  organisationId: string;
+  name: string;
+  isVerified: boolean;
+  verifiedAt: string | null;
+  dnsProvider: string | null;
+  mailProvider: string | null;
+  currentScore: number | null;
+  currentGrade: string | null;
+  createdAt: string;
+}
+
+function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) {
+  const queryClient = useQueryClient();
+  const [domainInput, setDomainInput] = useState('');
+  const [dnsProvider, setDnsProvider] = useState('');
+  const [mailProvider, setMailProvider] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const domainsQuery = useQuery({
+    queryKey: ['domains', activeOrgId],
+    queryFn: () =>
+      apiRequest<ManagedDomain[]>(`/organisations/${activeOrgId}/domains`),
+  });
+
+  const addMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<ManagedDomain>(`/organisations/${activeOrgId}/domains`, {
+        method: 'POST',
+        body: {
+          domain: domainInput.trim(),
+          ...(dnsProvider.trim() ? { dnsProvider: dnsProvider.trim() } : {}),
+          ...(mailProvider.trim() ? { mailProvider: mailProvider.trim() } : {}),
+        },
+      }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setDomainInput('');
+      setDnsProvider('');
+      setMailProvider('');
+      void queryClient.invalidateQueries({ queryKey: ['domains', activeOrgId] });
+    },
+    onError: (err: unknown) => {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to add domain.');
+    },
+  });
+
+  const removeMutation = useMutation({
+    mutationFn: (domainId: string) =>
+      apiRequest(`/organisations/${activeOrgId}/domains/${domainId}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void queryClient.invalidateQueries({ queryKey: ['domains', activeOrgId] });
+    },
+    onError: (err: unknown) => {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to remove domain.',
+      );
+    },
+  });
+
+  const domains = domainsQuery.data ?? [];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-[28px] font-bold text-on-surface">Managed Domains</h1>
+        <p className="mt-1 text-[14px] text-on-surface-subtle">
+          Explicitly add domains to your organisation, verify ownership via DNS
+          TXT, and enable continuous monitoring.
+        </p>
+      </div>
+
+      <Card>
+        <div className="flex items-center gap-2">
+          <Plus className="h-4 w-4 text-primary" aria-hidden="true" />
+          <h2 className="text-[16px] font-semibold text-on-surface">
+            Add Domain to Organisation
+          </h2>
+        </div>
+
+        {errorMsg && (
+          <div className="mt-3 rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container">
+            {errorMsg}
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            addMutation.mutate();
+          }}
+          className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4"
+        >
+          <input
+            type="text"
+            required
+            value={domainInput}
+            onChange={(e) => setDomainInput(e.target.value)}
+            placeholder="mystore.com"
+            className="rounded-lg border border-outline bg-surface px-3 py-2 font-mono text-[13px] text-on-surface focus:border-primary focus:outline-none"
+          />
+          <input
+            type="text"
+            value={dnsProvider}
+            onChange={(e) => setDnsProvider(e.target.value)}
+            placeholder="DNS Host (e.g. Cloudflare)"
+            className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px] text-on-surface focus:border-primary focus:outline-none"
+          />
+          <input
+            type="text"
+            value={mailProvider}
+            onChange={(e) => setMailProvider(e.target.value)}
+            placeholder="Mail Host (e.g. Google)"
+            className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px] text-on-surface focus:border-primary focus:outline-none"
+          />
+          <Button type="submit" disabled={addMutation.isPending}>
+            {addMutation.isPending ? 'Adding...' : 'Add Domain'}
+          </Button>
+        </form>
+      </Card>
+
+      <Card className="p-0 overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-[13px]">
+            <thead className="border-b border-outline-subtle bg-surface-subtle text-[11px] font-semibold uppercase text-on-surface-muted">
+              <tr>
+                <th className="px-5 py-3">Domain</th>
+                <th className="px-5 py-3">DNS Ownership</th>
+                <th className="px-5 py-3">Providers</th>
+                <th className="px-5 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-outline-subtle">
+              {domains.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={4}
+                    className="px-5 py-10 text-center text-on-surface-muted"
+                  >
+                    No managed domains yet. Add your storefront domain above.
+                  </td>
+                </tr>
+              ) : (
+                domains.map((dom) => (
+                  <tr key={dom.id} className="hover:bg-surface-subtle/60">
+                    <td className="px-5 py-3.5">
+                      <div className="flex items-center gap-2 font-mono font-semibold text-on-surface">
+                        <Globe
+                          className="h-4 w-4 text-on-surface-muted"
+                          aria-hidden="true"
+                        />
+                        <span>{dom.name}</span>
+                      </div>
+                    </td>
+                    <td className="px-5 py-3.5">
+                      <StatusBadge status={dom.isVerified ? 'PASS' : 'WARN'} />
+                      <span className="ml-2 text-[12px] text-on-surface-subtle">
+                        {dom.isVerified ? 'Verified' : 'DNS TXT Required'}
+                      </span>
+                    </td>
+                    <td className="px-5 py-3.5 text-on-surface-subtle">
+                      {[dom.dnsProvider, dom.mailProvider]
+                        .filter(Boolean)
+                        .join(' · ') || '—'}
+                    </td>
+                    <td className="px-5 py-3.5">
+                      <div className="flex items-center justify-end gap-2">
+                        <Link href={`/dashboard/domains/${dom.id}`}>
+                          <Button size="sm" variant="secondary">
+                            <span>
+                              {dom.isVerified
+                                ? 'Monitoring & Details'
+                                : 'Verify Ownership'}
+                            </span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </Button>
+                        </Link>
+                        <button
+                          type="button"
+                          disabled={removeMutation.isPending}
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `Remove ${dom.name} from this organisation?`,
+                              )
+                            ) {
+                              removeMutation.mutate(dom.id);
+                            }
+                          }}
+                          aria-label={`Remove ${dom.name}`}
+                          className="rounded-lg border border-outline p-2 text-on-surface-muted hover:border-error hover:text-error cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+export default function DomainsListPage() {
+  return (
+    <DashboardShell>
+      {({ activeOrgId }) => <DomainsListContent activeOrgId={activeOrgId} />}
+    </DashboardShell>
+  );
+}

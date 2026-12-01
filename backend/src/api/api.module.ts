@@ -11,8 +11,17 @@ import { QueueModule } from '../infrastructure/queue/queue.module';
 import { RateLimitModule } from '../infrastructure/rate-limit/rate-limit.module';
 import { RedisModule } from '../infrastructure/redis/redis.module';
 import { SecurityModule } from '../infrastructure/security/security.module';
+import { AuthModule } from '../modules/auth/auth.module';
 import { DiagnosticsExampleModule } from '../modules/diagnostics-example/diagnostics-example.module';
+import { DmarcModule } from '../modules/dmarc/dmarc.module';
+import { DomainsModule } from '../modules/domains/domains.module';
+import { MonitoringModule } from '../modules/monitoring/monitoring.module';
+import { NotificationsModule } from '../modules/notifications/notifications.module';
+import { OrganisationsModule } from '../modules/organisations/organisations.module';
 import { PublicScansModule } from '../modules/public-scans/public-scans.module';
+import { RemediationModule } from '../modules/remediation/remediation.module';
+import { ScansModule } from '../modules/scans/scans.module';
+import { UsersModule } from '../modules/users/users.module';
 
 @Module({
   imports: [
@@ -28,6 +37,15 @@ import { PublicScansModule } from '../modules/public-scans/public-scans.module';
     SecurityModule,
     RateLimitModule,
     HealthModule,
+    AuthModule,
+    UsersModule,
+    OrganisationsModule,
+    DomainsModule,
+    MonitoringModule,
+    DmarcModule,
+    NotificationsModule,
+    ScansModule,
+    RemediationModule,
     DiagnosticsExampleModule,
     PublicScansModule,
   ],
