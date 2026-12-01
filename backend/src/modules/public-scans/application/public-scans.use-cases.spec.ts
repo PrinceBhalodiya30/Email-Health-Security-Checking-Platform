@@ -1,0 +1,318 @@
+import { ConfigService } from '@nestjs/config';
+import { DomainValidatorService } from '../../../common/domain/domain-validator.service';
+import { CaptchaVerifier } from '../../../infrastructure/rate-limit/captcha-verifier.interface';
+import { RateLimitService } from '../../../infrastructure/rate-limit/rate-limit.service';
+import {
+  hashCapabilityToken,
+  PublicScanRecord,
+} from '../domain/public-scan.entity';
+import {
+  PublicScanQueueError,
+  PublicScanRateLimitError,
+  ScanAccessDeniedError,
+  ScanReportNotReadyError,
+} from '../domain/public-scan.errors';
+import { PublicScanQueuePort } from '../domain/public-scan-queue.port';
+import { PublicScanRepositoryPort } from '../domain/public-scan.repository.port';
+import { CreatePublicScanUseCase } from './create-public-scan.use-case';
+import { GetPublicScanReportUseCase } from './get-public-scan-report.use-case';
+import { GetPublicScanStatusUseCase } from './get-public-scan-status.use-case';
+
+describe('Public Scans Use Cases', () => {
+  const baseConfig: Record<string, unknown> = {
+    IP_HASH_SECRET: 'test-secret',
+    PUBLIC_SCAN_RATE_LIMIT_PER_IP_PER_HOUR: 20,
+    PUBLIC_SCAN_RATE_LIMIT_PER_DOMAIN_PER_HOUR: 10,
+    PUBLIC_SCAN_MAX_CONCURRENT_SCANS: 5,
+    PUBLIC_SCAN_TTL_HOURS: 72,
+  };
+
+  const configService = {
+    get: jest.fn((key: string, fallback?: unknown) =>
+      key in baseConfig ? baseConfig[key] : fallback,
+    ),
+  } as unknown as ConfigService;
+
+  const captchaVerifier: CaptchaVerifier = {
+    verify: jest.fn().mockResolvedValue({ passed: true }),
+  };
+
+  function makeRepo(overrides: Partial<PublicScanRepositoryPort> = {}) {
+    const createAnonymousScan = jest.fn<
+      Promise<PublicScanRecord>,
+      [
+        {
+          normalizedDomain: string;
+          requesterIpHash: string;
+          accessTokenHash: string;
+          correlationId: string;
+          expiresAt: Date;
+        },
+      ]
+    >((input) =>
+      Promise.resolve({
+        id: 'scan-uuid-1',
+        organisationId: null,
+        userId: null,
+        normalizedDomain: input.normalizedDomain,
+        status: 'QUEUED',
+        scoreTotal: null,
+        scoreDelivery: null,
+        scoreSecurity: null,
+        grade: null,
+        rulesVersion: null,
+        failureReason: null,
+        accessTokenHash: input.accessTokenHash,
+        accessRevokedAt: null,
+        correlationId: input.correlationId,
+        startedAt: null,
+        completedAt: null,
+        createdAt: new Date(),
+        expiresAt: input.expiresAt,
+      }),
+    );
+    const markFailed = jest.fn().mockResolvedValue(undefined);
+    const repo: PublicScanRepositoryPort = {
+      createAnonymousScan,
+      findById: jest.fn().mockResolvedValue(null),
+      findWithReportById: jest.fn().mockResolvedValue(null),
+      countActiveAnonymousScansByIpHash: jest.fn().mockResolvedValue(0),
+      markFailed,
+      markRunning: jest.fn().mockResolvedValue(new Date()),
+      markPartialOrchestrationComplete: jest.fn().mockResolvedValue(true),
+      recoverStaleScans: jest.fn().mockResolvedValue(0),
+      deleteExpiredAnonymousScans: jest.fn().mockResolvedValue(0),
+      ...overrides,
+    };
+    return { repo, createAnonymousScan, markFailed };
+  }
+
+  function makeRateLimit(allowed = true) {
+    return {
+      consume: jest.fn().mockResolvedValue({
+        allowed,
+        current: allowed ? 1 : 21,
+        limit: 20,
+        retryAfterSeconds: 60,
+      }),
+    } as unknown as RateLimitService;
+  }
+
+  it('creates an anonymous scan, hashes the capability token, and enqueues without the raw token', async () => {
+    const { repo, createAnonymousScan } = makeRepo();
+    const enqueueScan = jest
+      .fn<Promise<void>, [unknown]>()
+      .mockResolvedValue(undefined);
+    const queue: PublicScanQueuePort = { enqueueScan };
+    const useCase = new CreatePublicScanUseCase(
+      new DomainValidatorService(),
+      makeRateLimit(true),
+      configService,
+      captchaVerifier,
+      repo,
+      queue,
+    );
+
+    const result = await useCase.execute({
+      domain: '  Example.COM. ',
+      clientIp: '203.0.113.10',
+    });
+
+    expect(result.scanId).toBe('scan-uuid-1');
+    expect(result.domain).toBe('example.com');
+    expect(result.status).toBe('QUEUED');
+    expect(result.accessToken).toMatch(/^[0-9a-f]{64}$/);
+
+    const repoCall = createAnonymousScan.mock.calls[0][0];
+    expect(repoCall.accessTokenHash).toBe(
+      hashCapabilityToken(result.accessToken),
+    );
+    expect(repoCall.accessTokenHash).not.toBe(result.accessToken);
+
+    const queueCall = enqueueScan.mock.calls[0][0];
+    expect(JSON.stringify(queueCall)).not.toContain(result.accessToken);
+  });
+
+  it('marks scan FAILED when queue submission fails', async () => {
+    const { repo, markFailed } = makeRepo();
+    const queue: PublicScanQueuePort = {
+      enqueueScan: jest.fn().mockRejectedValue(new Error('Redis down')),
+    };
+    const useCase = new CreatePublicScanUseCase(
+      new DomainValidatorService(),
+      makeRateLimit(true),
+      configService,
+      captchaVerifier,
+      repo,
+      queue,
+    );
+
+    await expect(
+      useCase.execute({ domain: 'example.com', clientIp: '203.0.113.10' }),
+    ).rejects.toThrow(PublicScanQueueError);
+
+    expect(markFailed).toHaveBeenCalledWith(
+      'scan-uuid-1',
+      'Unable to queue scan for background processing',
+    );
+  });
+
+  it('enforces per-IP and per-domain rate limits and concurrent scan limits', async () => {
+    const { repo } = makeRepo();
+    const queue: PublicScanQueuePort = {
+      enqueueScan: jest.fn().mockResolvedValue(undefined),
+    };
+
+    const rateLimitedUseCase = new CreatePublicScanUseCase(
+      new DomainValidatorService(),
+      makeRateLimit(false),
+      configService,
+      captchaVerifier,
+      repo,
+      queue,
+    );
+
+    await expect(
+      rateLimitedUseCase.execute({
+        domain: 'example.com',
+        clientIp: '203.0.113.10',
+      }),
+    ).rejects.toThrow(PublicScanRateLimitError);
+
+    const { repo: concurrentLimitedRepo } = makeRepo({
+      countActiveAnonymousScansByIpHash: jest.fn().mockResolvedValue(5),
+    });
+    const concurrentUseCase = new CreatePublicScanUseCase(
+      new DomainValidatorService(),
+      makeRateLimit(true),
+      configService,
+      captchaVerifier,
+      concurrentLimitedRepo,
+      queue,
+    );
+
+    await expect(
+      concurrentUseCase.execute({
+        domain: 'example.com',
+        clientIp: '203.0.113.10',
+      }),
+    ).rejects.toThrow(PublicScanRateLimitError);
+  });
+
+  it('rejects scan status/report access with missing, invalid, expired, or revoked capability', async () => {
+    const validToken = 'a'.repeat(64);
+    const baseScan: PublicScanRecord = {
+      id: 'scan-1',
+      organisationId: null,
+      userId: null,
+      normalizedDomain: 'example.com',
+      status: 'PARTIAL',
+      scoreTotal: null,
+      scoreDelivery: null,
+      scoreSecurity: null,
+      grade: null,
+      rulesVersion: 'phase4-orchestration',
+      failureReason: null,
+      accessTokenHash: hashCapabilityToken(validToken),
+      accessRevokedAt: null,
+      correlationId: 'corr-1',
+      startedAt: new Date(),
+      completedAt: new Date(),
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+
+    const { repo: statusRepo } = makeRepo({
+      findById: jest.fn().mockResolvedValue(baseScan),
+    });
+    const statusUseCase = new GetPublicScanStatusUseCase(statusRepo);
+    const { repo: reportRepo } = makeRepo({
+      findWithReportById: jest.fn().mockResolvedValue({
+        scan: baseScan,
+        checks: [],
+        summary: null,
+      }),
+    });
+    const reportUseCase = new GetPublicScanReportUseCase(reportRepo);
+
+    // Scan ID alone (no capability)
+    await expect(statusUseCase.execute('scan-1', undefined)).rejects.toThrow(
+      ScanAccessDeniedError,
+    );
+    await expect(reportUseCase.execute('scan-1', undefined)).rejects.toThrow(
+      ScanAccessDeniedError,
+    );
+
+    // Invalid capability
+    await expect(statusUseCase.execute('scan-1', 'wrong')).rejects.toThrow(
+      ScanAccessDeniedError,
+    );
+
+    // Expired capability
+    const { repo: expiredRepo } = makeRepo({
+      findById: jest.fn().mockResolvedValue({
+        ...baseScan,
+        expiresAt: new Date(Date.now() - 1000),
+      }),
+    });
+    const expiredUseCase = new GetPublicScanStatusUseCase(expiredRepo);
+    await expect(expiredUseCase.execute('scan-1', validToken)).rejects.toThrow(
+      ScanAccessDeniedError,
+    );
+
+    // Revoked capability
+    const { repo: revokedRepo } = makeRepo({
+      findById: jest.fn().mockResolvedValue({
+        ...baseScan,
+        accessRevokedAt: new Date(),
+      }),
+    });
+    const revokedUseCase = new GetPublicScanStatusUseCase(revokedRepo);
+    await expect(revokedUseCase.execute('scan-1', validToken)).rejects.toThrow(
+      ScanAccessDeniedError,
+    );
+
+    // Valid capability succeeds and leaks no private fields
+    const status = await statusUseCase.execute('scan-1', validToken);
+    expect(status.scanId).toBe('scan-1');
+    expect(status.domain).toBe('example.com');
+    expect(JSON.stringify(status)).not.toContain('accessTokenHash');
+  });
+
+  it('throws ScanReportNotReadyError when scan is still QUEUED or RUNNING', async () => {
+    const validToken = 'b'.repeat(64);
+    const queuedScan: PublicScanRecord = {
+      id: 'scan-2',
+      organisationId: null,
+      userId: null,
+      normalizedDomain: 'example.com',
+      status: 'QUEUED',
+      scoreTotal: null,
+      scoreDelivery: null,
+      scoreSecurity: null,
+      grade: null,
+      rulesVersion: null,
+      failureReason: null,
+      accessTokenHash: hashCapabilityToken(validToken),
+      accessRevokedAt: null,
+      correlationId: 'corr-2',
+      startedAt: null,
+      completedAt: null,
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+
+    const { repo: queuedRepo } = makeRepo({
+      findWithReportById: jest.fn().mockResolvedValue({
+        scan: queuedScan,
+        checks: [],
+        summary: null,
+      }),
+    });
+    const reportUseCase = new GetPublicScanReportUseCase(queuedRepo);
+
+    await expect(reportUseCase.execute('scan-2', validToken)).rejects.toThrow(
+      ScanReportNotReadyError,
+    );
+  });
+});

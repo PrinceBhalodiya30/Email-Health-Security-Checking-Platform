@@ -1,0 +1,177 @@
+import { plainToInstance, Transform, Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+  validateSync,
+} from 'class-validator';
+
+export enum NodeEnvironment {
+  Development = 'development',
+  Production = 'production',
+  Test = 'test',
+}
+
+export class EnvironmentVariables {
+  @IsEnum(NodeEnvironment)
+  NODE_ENV: NodeEnvironment = NodeEnvironment.Development;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(65535)
+  API_PORT: number = 3000;
+
+  @IsString()
+  @IsNotEmpty({ message: 'DATABASE_URL must be provided' })
+  DATABASE_URL!: string;
+
+  @IsString()
+  @IsNotEmpty({ message: 'REDIS_HOST must be provided' })
+  REDIS_HOST!: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(65535)
+  REDIS_PORT: number = 6379;
+
+  @IsString()
+  @IsOptional()
+  REDIS_PASSWORD?: string;
+
+  @IsString()
+  @IsOptional()
+  CORS_ORIGINS?: string;
+
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  @IsOptional()
+  TRUST_PROXY: boolean = false;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  @IsOptional()
+  PUBLIC_SCAN_RATE_LIMIT_PER_IP_PER_HOUR: number = 20;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  @IsOptional()
+  PUBLIC_SCAN_RATE_LIMIT_PER_DOMAIN_PER_HOUR: number = 10;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  @IsOptional()
+  PUBLIC_SCAN_MAX_CONCURRENT_SCANS: number = 5;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(720)
+  @IsOptional()
+  PUBLIC_SCAN_TTL_HOURS: number = 72;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(1440)
+  @IsOptional()
+  PUBLIC_SCAN_REUSE_WINDOW_MINUTES: number = 0;
+
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  @IsOptional()
+  CAPTCHA_ENABLED: boolean = false;
+
+  @IsString()
+  @IsOptional()
+  IP_HASH_SECRET: string = 'dev-ip-hash-secret-change-in-production';
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(500)
+  @Max(30000)
+  @IsOptional()
+  DNS_TIMEOUT_MS: number = 5000;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  @IsOptional()
+  SCANNER_CONCURRENCY: number = 4;
+
+  @IsString()
+  @IsOptional()
+  SCANNER_RULES_VERSION: string = 'v1.0.0';
+
+  @IsString()
+  @IsOptional()
+  DKIM_SELECTORS: string =
+    'default,google,selector1,selector2,k1,s1,s2,dkim,mail,zoho';
+
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  @IsOptional()
+  RDAP_ENABLED: boolean = true;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(168)
+  @IsOptional()
+  RDAP_CACHE_TTL_HOURS: number = 24;
+
+  @IsString()
+  @IsOptional()
+  BLOCKLIST_PROVIDERS: string = '';
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(72)
+  @IsOptional()
+  BLOCKLIST_CACHE_TTL_HOURS: number = 6;
+
+  @IsString()
+  @IsOptional()
+  DOH_DNSSEC_URL: string = '';
+}
+
+export function validateEnv(
+  config: Record<string, unknown>,
+): EnvironmentVariables {
+  const validatedConfig = plainToInstance(EnvironmentVariables, config, {
+    enableImplicitConversion: true,
+  });
+
+  const errors = validateSync(validatedConfig, {
+    skipMissingProperties: false,
+  });
+
+  if (errors.length > 0) {
+    const details = errors
+      .map((err) => {
+        const constraints = err.constraints
+          ? Object.values(err.constraints).join('; ')
+          : 'invalid value';
+        return `${err.property}: ${constraints}`;
+      })
+      .join(' | ');
+
+    throw new Error(`Environment configuration validation failed: ${details}`);
+  }
+
+  return validatedConfig;
+}

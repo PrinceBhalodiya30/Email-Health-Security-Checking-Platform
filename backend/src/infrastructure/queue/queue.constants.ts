@@ -1,0 +1,36 @@
+import { JobsOptions } from 'bullmq';
+
+export const DIAGNOSTICS_QUEUE = 'diagnostics';
+export const PUBLIC_SCANS_QUEUE = 'public-scans';
+
+export const DIAGNOSTICS_JOBS = {
+  PING: 'diagnostics.ping',
+  RECURRING_HEARTBEAT: 'diagnostics.heartbeat',
+} as const;
+
+export const PUBLIC_SCAN_JOBS = {
+  RUN_PUBLIC_SCAN: 'public-scan.run',
+  CLEANUP_EXPIRED_SCANS: 'public-scan.cleanup',
+} as const;
+
+export const DEFAULT_WORKER_CONCURRENCY = 5;
+export const DEFAULT_JOB_TIMEOUT_MS = 30_000;
+
+/**
+ * Conservative defaults suitable for DNS and external provider limits.
+ */
+export const DEFAULT_QUEUE_JOB_OPTIONS: JobsOptions = {
+  attempts: 3,
+  backoff: {
+    type: 'exponential',
+    delay: 2_000,
+  },
+  removeOnComplete: {
+    age: 3_600,
+    count: 500,
+  },
+  removeOnFail: {
+    age: 7 * 24 * 3_600,
+    count: 1_000,
+  },
+};

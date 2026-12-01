@@ -1,0 +1,186 @@
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { DomainValidatorService } from '../../../common/domain/domain-validator.service';
+import {
+  CAPTCHA_VERIFIER,
+  CaptchaVerifier,
+} from '../../../infrastructure/rate-limit/captcha-verifier.interface';
+import { RateLimitService } from '../../../infrastructure/rate-limit/rate-limit.service';
+import {
+  generateCapabilityToken,
+  hashClientIp,
+  PublicScanStatus,
+} from '../domain/public-scan.entity';
+import {
+  CaptchaChallengeRequiredError,
+  PublicScanQueueError,
+  PublicScanRateLimitError,
+} from '../domain/public-scan.errors';
+import {
+  PUBLIC_SCAN_QUEUE_PORT,
+  PublicScanQueuePort,
+} from '../domain/public-scan-queue.port';
+import {
+  PUBLIC_SCAN_REPOSITORY,
+  PublicScanRepositoryPort,
+} from '../domain/public-scan.repository.port';
+
+export interface CreatePublicScanCommand {
+  domain: string;
+  clientIp: string;
+  captchaToken?: string;
+}
+
+export interface CreatePublicScanResult {
+  scanId: string;
+  domain: string;
+  status: PublicScanStatus;
+  accessToken: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+@Injectable()
+export class CreatePublicScanUseCase {
+  private readonly logger = new Logger(CreatePublicScanUseCase.name);
+
+  constructor(
+    private readonly domainValidator: DomainValidatorService,
+    private readonly rateLimitService: RateLimitService,
+    private readonly configService: ConfigService,
+    @Inject(CAPTCHA_VERIFIER)
+    private readonly captchaVerifier: CaptchaVerifier,
+    @Inject(PUBLIC_SCAN_REPOSITORY)
+    private readonly scanRepository: PublicScanRepositoryPort,
+    @Inject(PUBLIC_SCAN_QUEUE_PORT)
+    private readonly scanQueue: PublicScanQueuePort,
+  ) {}
+
+  async execute(
+    command: CreatePublicScanCommand,
+  ): Promise<CreatePublicScanResult> {
+    const normalizedDomain = this.domainValidator.validateAndNormalize(
+      command.domain,
+    );
+
+    const captchaResult = await this.captchaVerifier.verify(
+      command.captchaToken,
+      command.clientIp,
+    );
+    if (!captchaResult.passed) {
+      throw new CaptchaChallengeRequiredError(
+        captchaResult.reason ?? 'CAPTCHA verification failed',
+      );
+    }
+
+    const ipHashSecret = this.configService.get<string>(
+      'IP_HASH_SECRET',
+      'dev-ip-hash-secret-change-in-production',
+    );
+    const requesterIpHash = hashClientIp(command.clientIp, ipHashSecret);
+
+    const ipLimit = this.configService.get<number>(
+      'PUBLIC_SCAN_RATE_LIMIT_PER_IP_PER_HOUR',
+      20,
+    );
+    const ipRate = await this.rateLimitService.consume(
+      `ratelimit:public_scan:ip:${requesterIpHash}`,
+      ipLimit,
+      3600,
+    );
+    if (!ipRate.allowed) {
+      this.logger.warn(
+        `Public scan IP rate limit exceeded (ipHashPrefix=${requesterIpHash.slice(0, 8)})`,
+      );
+      throw new PublicScanRateLimitError(
+        'Too many scan requests from this IP address. Please try again later.',
+        ipRate.retryAfterSeconds,
+      );
+    }
+
+    const domainLimit = this.configService.get<number>(
+      'PUBLIC_SCAN_RATE_LIMIT_PER_DOMAIN_PER_HOUR',
+      10,
+    );
+    const domainRate = await this.rateLimitService.consume(
+      `ratelimit:public_scan:domain:${normalizedDomain}`,
+      domainLimit,
+      3600,
+    );
+    if (!domainRate.allowed) {
+      this.logger.warn(
+        `Public scan domain quota exceeded (domain=${normalizedDomain})`,
+      );
+      throw new PublicScanRateLimitError(
+        'Too many recent scans for this domain. Please try again later.',
+        domainRate.retryAfterSeconds,
+      );
+    }
+
+    const maxConcurrent = this.configService.get<number>(
+      'PUBLIC_SCAN_MAX_CONCURRENT_SCANS',
+      5,
+    );
+    const activeForIp =
+      await this.scanRepository.countActiveAnonymousScansByIpHash(
+        requesterIpHash,
+      );
+    if (activeForIp >= maxConcurrent) {
+      throw new PublicScanRateLimitError(
+        'Maximum concurrent scans reached for your session. Please wait for current scans to finish.',
+        60,
+      );
+    }
+
+    const ttlHours = this.configService.get<number>(
+      'PUBLIC_SCAN_TTL_HOURS',
+      72,
+    );
+    const expiresAt = new Date(Date.now() + ttlHours * 3600 * 1000);
+    const correlationId = randomUUID();
+    const { rawToken, tokenHash } = generateCapabilityToken();
+
+    // Durable record is created BEFORE enqueueing the background job
+    const createdScan = await this.scanRepository.createAnonymousScan({
+      normalizedDomain,
+      requesterIpHash,
+      accessTokenHash: tokenHash,
+      correlationId,
+      expiresAt,
+    });
+
+    try {
+      await this.scanQueue.enqueueScan({
+        scanId: createdScan.id,
+        normalizedDomain: createdScan.normalizedDomain,
+        correlationId,
+        requestedAt: createdScan.createdAt.toISOString(),
+      });
+    } catch (error) {
+      const reason =
+        error instanceof Error ? error.name : 'QueueSubmissionError';
+      this.logger.error(
+        `Failed to enqueue public scan=${createdScan.id} correlationId=${correlationId} reason=${reason}`,
+      );
+      await this.scanRepository.markFailed(
+        createdScan.id,
+        'Unable to queue scan for background processing',
+      );
+      throw new PublicScanQueueError();
+    }
+
+    this.logger.log(
+      `Queued anonymous public scan=${createdScan.id} domain=${normalizedDomain} correlationId=${correlationId}`,
+    );
+
+    return {
+      scanId: createdScan.id,
+      domain: createdScan.normalizedDomain,
+      status: createdScan.status,
+      accessToken: rawToken,
+      expiresAt: expiresAt.toISOString(),
+      createdAt: createdScan.createdAt.toISOString(),
+    };
+  }
+}

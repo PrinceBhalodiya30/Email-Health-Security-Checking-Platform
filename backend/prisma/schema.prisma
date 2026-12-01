@@ -1,0 +1,1295 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model alerts {
+  id                   String              @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id      String
+  user_id              String?
+  monitoring_domain_id String?
+  type                 alert_type
+  severity             priority
+  title                String
+  body                 String
+  payload              Json?
+  status               alert_status        @default(PENDING)
+  dedupe_key           String              @unique
+  sent_at              DateTime?           @db.Timestamptz(6)
+  created_at           DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime            @default(now()) @db.Timestamptz(6)
+  monitoring_domains   monitoring_domains? @relation(fields: [monitoring_domain_id, organisation_id], references: [id, organisation_id], onDelete: SetNull, onUpdate: NoAction)
+  organisations        organisations       @relation(fields: [organisation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users                users?              @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+  notification_logs    notification_logs[]
+
+  @@index([monitoring_domain_id], map: "alerts_domain_idx")
+  @@index([organisation_id, created_at(sort: Desc)], map: "alerts_org_idx")
+  @@index([user_id, created_at(sort: Desc)], map: "alerts_user_idx")
+}
+
+model audit_logs {
+  id              String         @id @default(dbgenerated("(gen_random_uuid())::text"))
+  actor_user_id   String?
+  organisation_id String?
+  actor_ip_hash   String?
+  action          String
+  entity_type     String
+  entity_id       String?
+  before          Json?
+  after           Json?
+  request_id      String?
+  created_at      DateTime       @default(now()) @db.Timestamptz(6)
+  users           users?         @relation(fields: [actor_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  organisations   organisations? @relation(fields: [organisation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([action])
+  @@index([actor_user_id], map: "audit_logs_actor_idx")
+  @@index([created_at], map: "audit_logs_created_idx")
+  @@index([entity_type, entity_id], map: "audit_logs_entity_idx")
+  @@index([organisation_id], map: "audit_logs_org_idx")
+}
+
+model blocklist_cache {
+  id         String   @id @default(dbgenerated("(gen_random_uuid())::text"))
+  key        String   @unique
+  response   Json
+  fetched_at DateTime @default(now()) @db.Timestamptz(6)
+  expires_at DateTime @db.Timestamptz(6)
+
+  @@index([expires_at], map: "blocklist_cache_expires_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model dmarc_report_records {
+  id                String            @id @default(dbgenerated("(gen_random_uuid())::text"))
+  dmarc_report_id   String
+  source_ip         String            @db.Inet
+  count             Int
+  disposition       dmarc_disposition
+  dkim_aligned      Boolean
+  spf_aligned       Boolean
+  dkim_result       String?
+  spf_result        String?
+  dkim_domain       String?           @db.Citext
+  dkim_selector     String?
+  spf_domain        String?           @db.Citext
+  header_from       String?           @db.Citext
+  envelope_from     String?           @db.Citext
+  reverse_dns       String?
+  sender_service_id String?
+  is_suspicious     Boolean           @default(false)
+  dmarc_reports     dmarc_reports     @relation(fields: [dmarc_report_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  sender_services   sender_services?  @relation(fields: [sender_service_id], references: [id], onUpdate: NoAction)
+
+  @@index([source_ip], map: "dmarc_report_records_ip_idx")
+  @@index([dmarc_report_id], map: "dmarc_report_records_report_idx")
+  @@index([sender_service_id], map: "dmarc_report_records_service_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model dmarc_reports {
+  id                   String                 @id @default(dbgenerated("(gen_random_uuid())::text"))
+  domain_id            String?
+  domain               String                 @db.Citext
+  org_name             String                 @default("")
+  report_id            String
+  date_begin           DateTime               @db.Timestamptz(6)
+  date_end             DateTime               @db.Timestamptz(6)
+  policy               Json?
+  record_count         Int                    @default(0)
+  aligned_count        Int                    @default(0)
+  failed_count         Int                    @default(0)
+  raw_xml              String?
+  raw_purged_at        DateTime?              @db.Timestamptz(6)
+  processed_at         DateTime               @default(now()) @db.Timestamptz(6)
+  created_at           DateTime               @default(now()) @db.Timestamptz(6)
+  dmarc_report_records dmarc_report_records[]
+  domains              domains?               @relation(fields: [domain_id, domain], references: [id, name], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([domain, org_name, report_id])
+  @@index([domain, date_begin(sort: Desc)], map: "dmarc_reports_begin_idx")
+  @@index([domain_id])
+}
+
+model dns_records {
+  id                                         String   @id @default(dbgenerated("(gen_random_uuid())::text"))
+  scan_id                                    String
+  domain_id                                  String?
+  query_name                                 String
+  record_type                                String
+  rcode                                      String?
+  answers                                    Json     @default("[]")
+  ttl                                        Int?
+  dnssec_validated                           Boolean?
+  queried_at                                 DateTime @default(now()) @db.Timestamptz(6)
+  scans_dns_records_scan_id_domain_idToscans scans?   @relation("dns_records_scan_id_domain_idToscans", fields: [scan_id, domain_id], references: [id, domain_id], onDelete: Cascade, onUpdate: NoAction)
+  scans_dns_records_scan_idToscans           scans    @relation("dns_records_scan_idToscans", fields: [scan_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([domain_id], map: "dns_records_domain_idx")
+  @@index([query_name, record_type], map: "dns_records_name_idx")
+  @@index([queried_at], map: "dns_records_queried_idx")
+  @@index([scan_id], map: "dns_records_scan_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model domain_verifications {
+  id          String        @id @default(dbgenerated("(gen_random_uuid())::text"))
+  domain_id   String
+  method      verify_method @default(DNS_TXT)
+  token_hash  String        @unique
+  expires_at  DateTime      @db.Timestamptz(6)
+  verified_at DateTime?     @db.Timestamptz(6)
+  created_at  DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime      @default(now()) @db.Timestamptz(6)
+  domains     domains       @relation(fields: [domain_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([domain_id], map: "domain_verifications_domain_idx")
+  @@index([expires_at], map: "domain_verifications_expires_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model domains {
+  id                                                                       String                 @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id                                                          String
+  user_id                                                                  String?
+  name                                                                     String                 @db.Citext
+  verified_at                                                              DateTime?              @db.Timestamptz(6)
+  dns_provider                                                             String?
+  mail_provider                                                            String?
+  dmarc_rua_token                                                          String                 @unique @default(dbgenerated("replace((gen_random_uuid())::text, '-'::text, ''::text)"))
+  current_score                                                            Int?                   @db.SmallInt
+  current_grade                                                            grade?
+  last_scan_id                                                             String?
+  last_scanned_at                                                          DateTime?              @db.Timestamptz(6)
+  created_at                                                               DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at                                                               DateTime               @default(now()) @db.Timestamptz(6)
+  deleted_at                                                               DateTime?              @db.Timestamptz(6)
+  dmarc_reports                                                            dmarc_reports[]
+  domain_verifications                                                     domain_verifications[]
+  scans_domains_last_scan_idToscans                                        scans?                 @relation("domains_last_scan_idToscans", fields: [last_scan_id], references: [id], onUpdate: NoAction)
+  organisations                                                            organisations          @relation(fields: [organisation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users                                                                    users?                 @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+  lookalike_domains                                                        lookalike_domains[]
+  monitoring_domains_monitoring_domains_domain_id_nameTodomains            monitoring_domains[]   @relation("monitoring_domains_domain_id_nameTodomains")
+  monitoring_domains_monitoring_domains_domain_id_organisation_idTodomains monitoring_domains[]   @relation("monitoring_domains_domain_id_organisation_idTodomains")
+  orders                                                                   orders[]
+  scans_scans_domain_id_normalized_domainTodomains                         scans[]                @relation("scans_domain_id_normalized_domainTodomains")
+  scans_scans_domain_id_organisation_idTodomains                           scans[]                @relation("scans_domain_id_organisation_idTodomains")
+  service_jobs                                                             service_jobs[]
+  test_emails                                                              test_emails[]
+
+  @@unique([id, name])
+  @@unique([id, organisation_id])
+  @@index([last_scan_id], map: "domains_last_scan_idx")
+  @@index([last_scanned_at], map: "domains_last_scanned_idx")
+  @@index([user_id], map: "domains_user_idx")
+}
+
+model email_headers {
+  id              String      @id @default(dbgenerated("(gen_random_uuid())::text"))
+  test_email_id   String      @unique
+  raw             String?
+  parsed          Json        @default("{}")
+  spf_auth        String?
+  dkim_auth       String?
+  dmarc_auth      String?
+  spf_domain      String?     @db.Citext
+  dkim_domain     String?     @db.Citext
+  dkim_selector   String?
+  return_path     String?     @db.Citext
+  from_domain     String?     @db.Citext
+  dmarc_alignment Json?
+  received_chain  Json?
+  sending_ip      String?     @db.Inet
+  raw_purged_at   DateTime?   @db.Timestamptz(6)
+  created_at      DateTime    @default(now()) @db.Timestamptz(6)
+  test_emails     test_emails @relation(fields: [test_email_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model findings {
+  id              String            @id @default(dbgenerated("(gen_random_uuid())::text"))
+  scan_id         String
+  scan_check_id   String?
+  rule_id         String?
+  severity        priority
+  title           String
+  detail          String?
+  evidence        Json?
+  created_at      DateTime          @default(now()) @db.Timestamptz(6)
+  security_rules  security_rules?   @relation(fields: [rule_id], references: [id], onUpdate: NoAction)
+  scan_checks     scan_checks?      @relation(fields: [scan_check_id, scan_id], references: [id, scan_id], onDelete: Cascade, onUpdate: NoAction)
+  scans           scans             @relation(fields: [scan_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  recommendations recommendations[]
+
+  @@unique([id, scan_id])
+  @@index([rule_id], map: "findings_rule_idx")
+  @@index([scan_check_id, scan_id], map: "findings_scan_check_idx")
+  @@index([scan_id], map: "findings_scan_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model fix_pack_artifacts {
+  id              String          @id @default(dbgenerated("(gen_random_uuid())::text"))
+  fix_plan_id     String
+  artifact_type   artifact_type
+  file_name       String
+  mime_type       String?
+  storage_key     String          @unique
+  size_bytes      BigInt?
+  checksum_sha256 String?
+  status          artifact_status @default(PENDING)
+  error           String?
+  generated_at    DateTime?       @db.Timestamptz(6)
+  expires_at      DateTime?       @db.Timestamptz(6)
+  created_at      DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime        @default(now()) @db.Timestamptz(6)
+  fix_plans       fix_plans       @relation(fields: [fix_plan_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([fix_plan_id, artifact_type], map: "fix_pack_artifacts_plan_idx")
+}
+
+model fix_plan_steps {
+  id                String           @id @default(dbgenerated("(gen_random_uuid())::text"))
+  fix_plan_id       String
+  recommendation_id String?
+  rule_id           String?
+  step_order        Int
+  title             String
+  location          String?
+  timing            fix_timing?
+  record_text       String?
+  unlocked          Boolean          @default(false)
+  fix_plans         fix_plans        @relation(fields: [fix_plan_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  recommendations   recommendations? @relation(fields: [recommendation_id], references: [id], onUpdate: NoAction)
+  security_rules    security_rules?  @relation(fields: [rule_id], references: [id], onUpdate: NoAction)
+
+  @@unique([fix_plan_id, step_order])
+  @@index([recommendation_id], map: "fix_plan_steps_recommendation_idx")
+  @@index([rule_id], map: "fix_plan_steps_rule_idx")
+}
+
+model fix_plans {
+  id                 String               @id @default(dbgenerated("(gen_random_uuid())::text"))
+  scan_id            String               @unique
+  user_id            String?
+  dns_host           String?
+  platforms          String[]             @default([])
+  headline           String?
+  created_at         DateTime             @default(now()) @db.Timestamptz(6)
+  fix_pack_artifacts fix_pack_artifacts[]
+  fix_plan_steps     fix_plan_steps[]
+  scans              scans                @relation(fields: [scan_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users              users?               @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+  service_jobs       service_jobs[]
+
+  @@unique([id, scan_id])
+  @@index([user_id], map: "fix_plans_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model lookalike_domains {
+  id               String           @id @default(dbgenerated("(gen_random_uuid())::text"))
+  domain_id        String
+  candidate_domain String           @db.Citext
+  kind             lookalike_kind   @default(OTHER)
+  similarity       Decimal?         @db.Decimal(4, 3)
+  registered_at    DateTime?        @db.Timestamptz(6)
+  registrar        String?
+  has_mx           Boolean?
+  has_web          Boolean?
+  status           lookalike_status @default(NEW)
+  first_seen_at    DateTime         @default(now()) @db.Timestamptz(6)
+  last_seen_at     DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime         @default(now()) @db.Timestamptz(6)
+  domains          domains          @relation(fields: [domain_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([domain_id, candidate_domain])
+  @@index([first_seen_at], map: "lookalike_domains_first_seen_idx")
+  @@index([domain_id, status], map: "lookalike_domains_status_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model magic_link_tokens {
+  id         String    @id @default(dbgenerated("(gen_random_uuid())::text"))
+  user_id    String?
+  email      String    @db.Citext
+  token_hash String    @unique
+  expires_at DateTime  @db.Timestamptz(6)
+  used_at    DateTime? @db.Timestamptz(6)
+  ip_hash    String?
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+  users      users?    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([email])
+  @@index([expires_at], map: "magic_link_tokens_expires_idx")
+  @@index([user_id], map: "magic_link_tokens_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model monitoring_domains {
+  id                                                            String               @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id                                               String
+  subscription_id                                               String
+  domain_id                                                     String
+  name                                                          String               @db.Citext
+  active                                                        Boolean              @default(true)
+  current_score                                                 Int?                 @db.SmallInt
+  current_grade                                                 grade?
+  previous_grade                                                grade?
+  last_state                                                    monitor_state        @default(UNKNOWN)
+  last_good_state                                               Json?
+  pending_confirm_grade                                         grade?
+  next_scan_at                                                  DateTime?            @db.Timestamptz(6)
+  last_scanned_at                                               DateTime?            @db.Timestamptz(6)
+  last_alerted_at                                               DateTime?            @db.Timestamptz(6)
+  created_at                                                    DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at                                                    DateTime             @default(now()) @db.Timestamptz(6)
+  alerts                                                        alerts[]
+  domains_monitoring_domains_domain_id_nameTodomains            domains              @relation("monitoring_domains_domain_id_nameTodomains", fields: [domain_id, name], references: [id, name], onDelete: Cascade, onUpdate: NoAction)
+  domains_monitoring_domains_domain_id_organisation_idTodomains domains              @relation("monitoring_domains_domain_id_organisation_idTodomains", fields: [domain_id, organisation_id], references: [id, organisation_id], onDelete: Cascade, onUpdate: NoAction)
+  subscriptions                                                 subscriptions        @relation(fields: [subscription_id, organisation_id], references: [id, organisation_id], onDelete: Cascade, onUpdate: NoAction)
+  monitoring_history                                            monitoring_history[]
+
+  @@unique([id, organisation_id])
+  @@unique([subscription_id, name])
+  @@index([organisation_id], map: "monitoring_domains_org_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model monitoring_history {
+  id                   String             @id @default(dbgenerated("(gen_random_uuid())::text"))
+  monitoring_domain_id String
+  scan_id              String?
+  score                Int?               @db.SmallInt
+  grade                grade
+  state                monitor_state
+  changes              Json?
+  confirmed_at         DateTime?          @db.Timestamptz(6)
+  created_at           DateTime           @default(now()) @db.Timestamptz(6)
+  monitoring_domains   monitoring_domains @relation(fields: [monitoring_domain_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  scans                scans?             @relation(fields: [scan_id], references: [id], onUpdate: NoAction)
+
+  @@index([monitoring_domain_id, created_at(sort: Desc)], map: "monitoring_history_domain_idx")
+  @@index([scan_id], map: "monitoring_history_scan_idx")
+}
+
+model notification_logs {
+  id                  String        @id @default(dbgenerated("(gen_random_uuid())::text"))
+  user_id             String?
+  alert_id            String?
+  email               String        @db.Citext
+  template            String
+  subject             String
+  provider_message_id String?
+  status              notify_status @default(QUEUED)
+  error               String?
+  sent_at             DateTime?     @db.Timestamptz(6)
+  created_at          DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime      @default(now()) @db.Timestamptz(6)
+  alerts              alerts?       @relation(fields: [alert_id], references: [id], onUpdate: NoAction)
+  users               users?        @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+
+  @@index([alert_id], map: "notification_logs_alert_idx")
+  @@index([created_at], map: "notification_logs_created_idx")
+  @@index([email])
+  @@index([user_id], map: "notification_logs_user_idx")
+}
+
+model notification_preferences {
+  id                   String               @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id      String
+  user_id              String
+  email_enabled        Boolean              @default(true)
+  critical_alerts      Boolean              @default(true)
+  warning_alerts       Boolean              @default(true)
+  daily_summary        Boolean              @default(false)
+  weekly_summary       Boolean              @default(true)
+  created_at           DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime             @default(now()) @db.Timestamptz(6)
+  organisation_members organisation_members @relation(fields: [organisation_id, user_id], references: [organisation_id, user_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([organisation_id, user_id])
+  @@index([user_id], map: "notification_preferences_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model observatory_snapshots {
+  id          String   @id @default(dbgenerated("(gen_random_uuid())::text"))
+  captured_at DateTime @default(now()) @db.Timestamptz(6)
+  period      String
+  sample_size Int
+  payload     Json
+
+  @@index([captured_at], map: "observatory_snapshots_captured_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model orders {
+  id                       String                @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id          String?
+  user_id                  String?
+  customer_email           String                @db.Citext
+  product_id               String
+  product_type             product_type          @default(ONE_OFF)
+  domain_id                String?
+  domain_name              String?               @db.Citext
+  quantity                 Int                   @default(1)
+  amount_minor             Int
+  currency                 String                @default("GBP") @db.Char(3)
+  status                   order_status          @default(PENDING)
+  stripe_session_id        String?               @unique
+  stripe_payment_intent_id String?               @unique
+  idempotency_key          String?               @unique
+  metadata                 Json?
+  paid_at                  DateTime?             @db.Timestamptz(6)
+  created_at               DateTime              @default(now()) @db.Timestamptz(6)
+  updated_at               DateTime              @default(now()) @db.Timestamptz(6)
+  domains                  domains?              @relation(fields: [domain_id, organisation_id], references: [id, organisation_id], onUpdate: NoAction)
+  organisations            organisations?        @relation(fields: [organisation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  products                 products              @relation(fields: [product_id, product_type], references: [id, type], onUpdate: NoAction)
+  users                    users?                @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  partner_attributions     partner_attributions?
+  payments                 payments[]
+  service_jobs             service_jobs?
+
+  @@unique([id, organisation_id])
+  @@index([created_at], map: "orders_created_idx")
+  @@index([customer_email])
+  @@index([domain_id], map: "orders_domain_idx")
+  @@index([organisation_id], map: "orders_org_idx")
+  @@index([product_id, product_type], map: "orders_product_idx")
+  @@index([status])
+  @@index([user_id], map: "orders_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model organisation_invitations {
+  id                 String        @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id    String
+  email              String        @db.Citext
+  role               org_role      @default(MEMBER)
+  token_hash         String        @unique
+  invited_by_user_id String?
+  expires_at         DateTime      @db.Timestamptz(6)
+  accepted_at        DateTime?     @db.Timestamptz(6)
+  revoked_at         DateTime?     @db.Timestamptz(6)
+  created_at         DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime      @default(now()) @db.Timestamptz(6)
+  users              users?        @relation(fields: [invited_by_user_id], references: [id], onUpdate: NoAction)
+  organisations      organisations @relation(fields: [organisation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([email])
+  @@index([invited_by_user_id], map: "organisation_invitations_invited_by_idx")
+}
+
+model organisation_members {
+  id                       String                    @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id          String
+  user_id                  String
+  role                     org_role                  @default(MEMBER)
+  created_at               DateTime                  @default(now()) @db.Timestamptz(6)
+  updated_at               DateTime                  @default(now()) @db.Timestamptz(6)
+  notification_preferences notification_preferences?
+  organisations            organisations             @relation(fields: [organisation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users                    users                     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([organisation_id, user_id])
+  @@index([user_id], map: "organisation_members_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model organisations {
+  id                                                 String                     @id @default(dbgenerated("(gen_random_uuid())::text"))
+  name                                               String
+  created_by_user_id                                 String?
+  created_at                                         DateTime                   @default(now()) @db.Timestamptz(6)
+  updated_at                                         DateTime                   @default(now()) @db.Timestamptz(6)
+  deleted_at                                         DateTime?                  @db.Timestamptz(6)
+  alerts                                             alerts[]
+  audit_logs                                         audit_logs[]
+  domains                                            domains[]
+  orders                                             orders[]
+  organisation_invitations                           organisation_invitations[]
+  organisation_members                               organisation_members[]
+  users_organisations_created_by_user_idTousers      users?                     @relation("organisations_created_by_user_idTousers", fields: [created_by_user_id], references: [id], onUpdate: NoAction)
+  reports                                            reports[]
+  scans                                              scans[]
+  service_jobs                                       service_jobs[]
+  subscriptions                                      subscriptions[]
+  test_emails                                        test_emails[]
+  users_users_default_organisation_idToorganisations users[]                    @relation("users_default_organisation_idToorganisations")
+
+  @@index([created_by_user_id], map: "organisations_created_by_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model partner_attributions {
+  id               String   @id @default(dbgenerated("(gen_random_uuid())::text"))
+  partner_id       String
+  order_id         String   @unique
+  commission_minor Int
+  created_at       DateTime @default(now()) @db.Timestamptz(6)
+  orders           orders   @relation(fields: [order_id], references: [id], onUpdate: NoAction)
+  partners         partners @relation(fields: [partner_id], references: [id], onUpdate: NoAction)
+
+  @@index([partner_id], map: "partner_attributions_partner_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model partners {
+  id                   String                 @id @default(dbgenerated("(gen_random_uuid())::text"))
+  user_id              String?
+  code                 String                 @unique
+  business_name        String
+  attribution_rate     Decimal                @db.Decimal(5, 4)
+  active               Boolean                @default(true)
+  created_at           DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime               @default(now()) @db.Timestamptz(6)
+  partner_attributions partner_attributions[]
+  users                users?                 @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+  reports              reports[]
+
+  @@index([user_id], map: "partners_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model payments {
+  id              String         @id @default(dbgenerated("(gen_random_uuid())::text"))
+  order_id        String?
+  subscription_id String?
+  stripe_event_id String         @unique
+  amount_minor    Int
+  currency        String         @default("GBP") @db.Char(3)
+  status          payment_status
+  method          String?
+  receipt_url     String?
+  created_at      DateTime       @default(now()) @db.Timestamptz(6)
+  orders          orders?        @relation(fields: [order_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  subscriptions   subscriptions? @relation(fields: [subscription_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([order_id], map: "payments_order_idx")
+  @@index([subscription_id], map: "payments_subscription_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model plans {
+  id                 String     @id @default(dbgenerated("(gen_random_uuid())::text"))
+  code               String     @unique
+  name               String
+  features           Json       @default("{}")
+  monitoring_enabled Boolean    @default(false)
+  max_domains        Int?
+  active             Boolean    @default(true)
+  created_at         DateTime   @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime   @default(now()) @db.Timestamptz(6)
+  products           products[]
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This table contains exclusion constraints and requires additional setup for migrations. Visit https://pris.ly/d/exclusion-constraints for more info.
+model price_bands {
+  id                 String       @id @default(dbgenerated("(gen_random_uuid())::text"))
+  product_id         String
+  product_type       product_type @default(SUBSCRIPTION)
+  min_domains        Int
+  max_domains        Int
+  unit_monthly_minor Int
+  unit_yearly_minor  Int
+  products           products     @relation(fields: [product_id, product_type], references: [id, type], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([product_id, min_domains])
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model products {
+  id              String          @id @default(dbgenerated("(gen_random_uuid())::text"))
+  code            String          @unique
+  name            String
+  description     String?
+  type            product_type
+  plan_id         String?
+  price_minor     Int?
+  currency        String          @default("GBP") @db.Char(3)
+  stripe_price_id String?         @unique
+  active          Boolean         @default(true)
+  created_at      DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime        @default(now()) @db.Timestamptz(6)
+  orders          orders[]
+  price_bands     price_bands[]
+  plans           plans?          @relation(fields: [plan_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  subscriptions   subscriptions[]
+
+  @@unique([id, type])
+  @@unique([id, type, plan_id])
+  @@index([plan_id], map: "products_plan_idx")
+}
+
+model rdap_cache {
+  id         String   @id @default(dbgenerated("(gen_random_uuid())::text"))
+  key        String   @unique
+  response   Json
+  fetched_at DateTime @default(now()) @db.Timestamptz(6)
+  expires_at DateTime @db.Timestamptz(6)
+
+  @@index([expires_at], map: "rdap_cache_expires_idx")
+}
+
+model recommendations {
+  id             String           @id @default(dbgenerated("(gen_random_uuid())::text"))
+  scan_id        String
+  rule_id        String?
+  finding_id     String?
+  priority       priority
+  title          String
+  explanation    String
+  sort_order     Int              @default(0)
+  created_at     DateTime         @default(now()) @db.Timestamptz(6)
+  fix_plan_steps fix_plan_steps[]
+  findings       findings?        @relation(fields: [finding_id, scan_id], references: [id, scan_id], onDelete: SetNull, onUpdate: NoAction)
+  security_rules security_rules?  @relation(fields: [rule_id], references: [id], onUpdate: NoAction)
+  scans          scans            @relation(fields: [scan_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([id, scan_id])
+  @@index([finding_id, scan_id], map: "recommendations_finding_idx")
+  @@index([priority])
+  @@index([rule_id], map: "recommendations_rule_idx")
+  @@index([scan_id, sort_order], map: "recommendations_scan_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model report_domains {
+  id         String  @id @default(dbgenerated("(gen_random_uuid())::text"))
+  report_id  String
+  domain     String  @db.Citext
+  scan_id    String?
+  score      Int?    @db.SmallInt
+  grade      grade?
+  top_fixes  Json?
+  sort_order Int     @default(0)
+  reports    reports @relation(fields: [report_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  scans      scans?  @relation(fields: [scan_id], references: [id], onUpdate: NoAction)
+
+  @@unique([report_id, domain])
+  @@index([scan_id], map: "report_domains_scan_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model reports {
+  id                String           @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id   String?
+  user_id           String?
+  partner_id        String?
+  prepared_by       String
+  powered_by        String
+  partner_code      String?
+  access_token_hash String           @unique
+  counts            Json             @default("{}")
+  domain_count      Int
+  status            report_status    @default(BUILDING)
+  pdf_status        String?
+  signature_kid     String?
+  created_at        DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime         @default(now()) @db.Timestamptz(6)
+  expires_at        DateTime         @db.Timestamptz(6)
+  report_domains    report_domains[]
+  organisations     organisations?   @relation(fields: [organisation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  partners          partners?        @relation(fields: [partner_id], references: [id], onUpdate: NoAction)
+  users             users?           @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+
+  @@index([expires_at], map: "reports_expires_idx")
+  @@index([organisation_id], map: "reports_org_idx")
+  @@index([partner_id], map: "reports_partner_idx")
+  @@index([user_id], map: "reports_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model retention_policies {
+  data_class  String           @id
+  action      retention_action @default(NONE)
+  retain_days Int?
+  enabled     Boolean          @default(false)
+  legal_basis String?
+  notes       String?
+  updated_at  DateTime         @default(now()) @db.Timestamptz(6)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model scan_checks {
+  id         String         @id @default(dbgenerated("(gen_random_uuid())::text"))
+  scan_id    String
+  check_type check_type
+  category   check_category
+  status     check_status
+  score      Int?           @db.SmallInt
+  max_score  Int?           @db.SmallInt
+  summary    String?
+  details    Json           @default("{}")
+  created_at DateTime       @default(now()) @db.Timestamptz(6)
+  findings   findings[]
+  scans      scans          @relation(fields: [scan_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([id, scan_id])
+  @@unique([scan_id, check_type])
+  @@index([status])
+}
+
+model scan_results {
+  id                 String   @id @default(dbgenerated("(gen_random_uuid())::text"))
+  scan_id            String   @unique
+  summary            Json     @default("{}")
+  detected_providers Json     @default("{}")
+  created_at         DateTime @default(now()) @db.Timestamptz(6)
+  scans              scans    @relation(fields: [scan_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model scans {
+  id                                                              String               @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id                                                 String?
+  user_id                                                         String?
+  domain_id                                                       String?
+  parent_scan_id                                                  String?
+  normalized_domain                                               String               @db.Citext
+  source                                                          scan_source          @default(WEB)
+  status                                                          scan_status          @default(QUEUED)
+  score_total                                                     Int?                 @db.SmallInt
+  score_delivery                                                  Int?                 @db.SmallInt
+  score_security                                                  Int?                 @db.SmallInt
+  grade                                                           grade?
+  rules_version                                                   String?
+  failure_reason                                                  String?
+  requester_ip_hash                                               String?
+  started_at                                                      DateTime?            @db.Timestamptz(6)
+  completed_at                                                    DateTime?            @db.Timestamptz(6)
+  created_at                                                      DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at                                                      DateTime             @default(now()) @db.Timestamptz(6)
+  expires_at                                                      DateTime?            @db.Timestamptz(6)
+  access_token_hash                                               String?              @unique
+  access_revoked_at                                               DateTime?            @db.Timestamptz(6)
+  correlation_id                                                  String?
+  dns_records_dns_records_scan_id_domain_idToscans                dns_records[]        @relation("dns_records_scan_id_domain_idToscans")
+  dns_records_dns_records_scan_idToscans                          dns_records[]        @relation("dns_records_scan_idToscans")
+  domains_domains_last_scan_idToscans                             domains[]            @relation("domains_last_scan_idToscans")
+  findings                                                        findings[]
+  fix_plans                                                       fix_plans?
+  monitoring_history                                              monitoring_history[]
+  recommendations                                                 recommendations[]
+  report_domains                                                  report_domains[]
+  scan_checks                                                     scan_checks[]
+  scan_results                                                    scan_results?
+  domains_scans_domain_id_normalized_domainTodomains              domains?             @relation("scans_domain_id_normalized_domainTodomains", fields: [domain_id, normalized_domain], references: [id, name], onDelete: Cascade, onUpdate: NoAction)
+  domains_scans_domain_id_organisation_idTodomains                domains?             @relation("scans_domain_id_organisation_idTodomains", fields: [domain_id, organisation_id], references: [id, organisation_id], onDelete: Cascade, onUpdate: NoAction)
+  organisations                                                   organisations?       @relation(fields: [organisation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  scans                                                           scans?               @relation("scansToscans", fields: [parent_scan_id, normalized_domain], references: [id, normalized_domain], onDelete: SetNull, onUpdate: NoAction, map: "scans_parent_same_domain_fkey")
+  other_scans                                                     scans[]              @relation("scansToscans")
+  users                                                           users?               @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+  sending_sources                                                 sending_sources[]
+  service_jobs_service_jobs_after_scan_id_organisation_idToscans  service_jobs[]       @relation("service_jobs_after_scan_id_organisation_idToscans")
+  service_jobs_service_jobs_before_scan_id_organisation_idToscans service_jobs[]       @relation("service_jobs_before_scan_id_organisation_idToscans")
+  spoof_examples                                                  spoof_examples?
+  test_emails                                                     test_emails[]
+
+  @@unique([id, domain_id])
+  @@unique([id, normalized_domain])
+  @@unique([id, organisation_id])
+  @@index([created_at], map: "scans_created_idx")
+  @@index([domain_id, created_at(sort: Desc)], map: "scans_domain_idx")
+  @@index([grade])
+  @@index([normalized_domain, created_at(sort: Desc)], map: "scans_normalized_idx")
+  @@index([organisation_id], map: "scans_org_idx")
+  @@index([parent_scan_id], map: "scans_parent_idx")
+  @@index([user_id], map: "scans_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model security_rules {
+  id              String            @id @default(dbgenerated("(gen_random_uuid())::text"))
+  code            String
+  rules_version   String
+  check_type      check_type
+  category        check_category
+  severity        priority
+  title           String
+  plain_english   String
+  fix_template    Json?
+  score_penalty   Int               @default(0) @db.SmallInt
+  active          Boolean           @default(true)
+  created_at      DateTime          @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime          @default(now()) @db.Timestamptz(6)
+  findings        findings[]
+  fix_plan_steps  fix_plan_steps[]
+  recommendations recommendations[]
+
+  @@unique([code, rules_version])
+  @@index([check_type], map: "security_rules_check_idx")
+  @@index([rules_version], map: "security_rules_version_idx")
+}
+
+model sender_services {
+  id                   String                 @id @default(dbgenerated("(gen_random_uuid())::text"))
+  service_key          String                 @unique
+  display_name         String
+  spf_includes         String[]               @default([])
+  dkim_selectors       String[]               @default([])
+  ip_ranges            Unsupported("cidr[]")  @default(dbgenerated("'{}'::cidr[]"))
+  help_url             String?
+  fix_guidance         Json?
+  active               Boolean                @default(true)
+  created_at           DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime               @default(now()) @db.Timestamptz(6)
+  dmarc_report_records dmarc_report_records[]
+  sending_sources      sending_sources[]
+}
+
+model sending_sources {
+  id                   String           @id @default(dbgenerated("(gen_random_uuid())::text"))
+  scan_id              String
+  sender_service_id    String?
+  test_email_id        String?
+  display_name         String
+  detection_method     String
+  spf_status           check_status?
+  dkim_status          check_status?
+  dmarc_aligned_status check_status?
+  overall_status       check_status
+  source_ips           String[]         @default([]) @db.Inet
+  evidence             Json?
+  created_at           DateTime         @default(now()) @db.Timestamptz(6)
+  scans                scans            @relation(fields: [scan_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  sender_services      sender_services? @relation(fields: [sender_service_id], references: [id], onUpdate: NoAction)
+  test_emails          test_emails?     @relation(fields: [test_email_id, scan_id], references: [id, scan_id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([scan_id], map: "sending_sources_scan_idx")
+  @@index([sender_service_id], map: "sending_sources_service_idx")
+  @@index([test_email_id, scan_id], map: "sending_sources_test_idx")
+}
+
+model service_jobs {
+  id                                                       String        @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id                                          String
+  order_id                                                 String        @unique
+  user_id                                                  String?
+  domain_id                                                String?
+  fix_plan_id                                              String?
+  assigned_to_user_id                                      String?
+  status                                                   job_status    @default(QUEUED)
+  dns_host                                                 String?
+  access_notes                                             String?
+  customer_notes                                           String?
+  internal_notes                                           String?
+  before_scan_id                                           String?
+  after_scan_id                                            String?
+  started_at                                               DateTime?     @db.Timestamptz(6)
+  completed_at                                             DateTime?     @db.Timestamptz(6)
+  created_at                                               DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at                                               DateTime      @default(now()) @db.Timestamptz(6)
+  scans_service_jobs_after_scan_id_organisation_idToscans  scans?        @relation("service_jobs_after_scan_id_organisation_idToscans", fields: [after_scan_id, organisation_id], references: [id, organisation_id], onDelete: SetNull, onUpdate: NoAction)
+  users_service_jobs_assigned_to_user_idTousers            users?        @relation("service_jobs_assigned_to_user_idTousers", fields: [assigned_to_user_id], references: [id], onUpdate: NoAction)
+  scans_service_jobs_before_scan_id_organisation_idToscans scans?        @relation("service_jobs_before_scan_id_organisation_idToscans", fields: [before_scan_id, organisation_id], references: [id, organisation_id], onDelete: SetNull, onUpdate: NoAction)
+  domains                                                  domains?      @relation(fields: [domain_id, organisation_id], references: [id, organisation_id], onDelete: SetNull, onUpdate: NoAction)
+  fix_plans                                                fix_plans?    @relation(fields: [fix_plan_id], references: [id], onUpdate: NoAction)
+  orders                                                   orders        @relation(fields: [order_id, organisation_id], references: [id, organisation_id], onUpdate: NoAction)
+  organisations                                            organisations @relation(fields: [organisation_id], references: [id], onUpdate: NoAction)
+  users_service_jobs_user_idTousers                        users?        @relation("service_jobs_user_idTousers", fields: [user_id], references: [id], onUpdate: NoAction)
+
+  @@unique([order_id, organisation_id])
+  @@index([after_scan_id], map: "service_jobs_after_idx")
+  @@index([assigned_to_user_id], map: "service_jobs_assigned_idx")
+  @@index([before_scan_id], map: "service_jobs_before_idx")
+  @@index([domain_id], map: "service_jobs_domain_idx")
+  @@index([organisation_id], map: "service_jobs_org_idx")
+  @@index([fix_plan_id], map: "service_jobs_plan_idx")
+  @@index([status])
+  @@index([user_id], map: "service_jobs_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model sessions {
+  id           String    @id @default(dbgenerated("(gen_random_uuid())::text"))
+  user_id      String
+  token_hash   String    @unique
+  user_agent   String?
+  ip_hash      String?
+  expires_at   DateTime  @db.Timestamptz(6)
+  last_seen_at DateTime? @db.Timestamptz(6)
+  created_at   DateTime  @default(now()) @db.Timestamptz(6)
+  users        users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([expires_at], map: "sessions_expires_idx")
+  @@index([user_id], map: "sessions_user_idx")
+}
+
+model spoof_examples {
+  id           String   @id @default(dbgenerated("(gen_random_uuid())::text"))
+  scan_id      String   @unique
+  from_address String
+  subject      String
+  body_preview String
+  would_pass   Boolean
+  reason       String?
+  created_at   DateTime @default(now()) @db.Timestamptz(6)
+  scans        scans    @relation(fields: [scan_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model stripe_webhook_events {
+  id                  String    @id
+  type                String
+  payload             Json
+  received_at         DateTime  @default(now()) @db.Timestamptz(6)
+  processed_at        DateTime? @db.Timestamptz(6)
+  payload_redacted_at DateTime? @db.Timestamptz(6)
+  error               String?
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model subscriptions {
+  id                     String               @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id        String
+  user_id                String
+  product_id             String
+  product_type           product_type         @default(SUBSCRIPTION)
+  plan_id                String
+  status                 sub_status           @default(INCOMPLETE)
+  billing_interval       billing_interval     @default(MONTH)
+  domain_count           Int                  @default(1)
+  unit_amount_minor      Int                  @default(0)
+  currency               String               @default("GBP") @db.Char(3)
+  stripe_subscription_id String?              @unique
+  current_period_start   DateTime?            @db.Timestamptz(6)
+  current_period_end     DateTime?            @db.Timestamptz(6)
+  cancel_at_period_end   Boolean              @default(false)
+  created_at             DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at             DateTime             @default(now()) @db.Timestamptz(6)
+  canceled_at            DateTime?            @db.Timestamptz(6)
+  monitoring_domains     monitoring_domains[]
+  payments               payments[]
+  organisations          organisations        @relation(fields: [organisation_id], references: [id], onUpdate: NoAction)
+  products               products             @relation(fields: [product_id, product_type, plan_id], references: [id, type, plan_id], onUpdate: NoAction)
+  users                  users                @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+
+  @@unique([id, organisation_id])
+  @@index([product_id, product_type, plan_id], map: "subscriptions_product_idx")
+  @@index([status])
+  @@index([user_id], map: "subscriptions_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model test_emails {
+  id               String            @id @default(dbgenerated("(gen_random_uuid())::text"))
+  organisation_id  String?
+  user_id          String?
+  scan_id          String?
+  domain_id        String?
+  from_address     String?           @db.Citext
+  subject          String?
+  token_hash       String            @unique
+  status           test_email_status @default(WAITING)
+  placement        mailbox_placement @default(UNKNOWN)
+  sent_at          DateTime?         @db.Timestamptz(6)
+  received_at      DateTime?         @db.Timestamptz(6)
+  created_at       DateTime          @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime          @default(now()) @db.Timestamptz(6)
+  token_expires_at DateTime          @default(dbgenerated("(now() + '24:00:00'::interval)")) @db.Timestamptz(6)
+  expires_at       DateTime          @default(dbgenerated("(now() + '30 days'::interval)")) @db.Timestamptz(6)
+  email_headers    email_headers?
+  sending_sources  sending_sources[]
+  domains          domains?          @relation(fields: [domain_id, organisation_id], references: [id, organisation_id], onUpdate: NoAction)
+  organisations    organisations?    @relation(fields: [organisation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  scans            scans?            @relation(fields: [scan_id, organisation_id], references: [id, organisation_id], onUpdate: NoAction)
+  users            users?            @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+
+  @@unique([id, scan_id])
+  @@index([domain_id], map: "test_emails_domain_idx")
+  @@index([expires_at], map: "test_emails_expires_idx")
+  @@index([organisation_id], map: "test_emails_org_idx")
+  @@index([scan_id], map: "test_emails_scan_idx")
+  @@index([status])
+  @@index([user_id], map: "test_emails_user_idx")
+}
+
+model users {
+  id                                                         String                     @id @default(dbgenerated("(gen_random_uuid())::text"))
+  email                                                      String                     @unique @db.Citext
+  name                                                       String?
+  company_name                                               String?
+  role                                                       user_role                  @default(USER)
+  default_organisation_id                                    String?
+  is_linnworks_client                                        Boolean                    @default(false)
+  linnworks_account_ref                                      String?
+  stripe_customer_id                                         String?                    @unique
+  marketing_opt_in                                           Boolean                    @default(false)
+  email_verified_at                                          DateTime?                  @db.Timestamptz(6)
+  last_login_at                                              DateTime?                  @db.Timestamptz(6)
+  created_at                                                 DateTime                   @default(now()) @db.Timestamptz(6)
+  updated_at                                                 DateTime                   @default(now()) @db.Timestamptz(6)
+  deleted_at                                                 DateTime?                  @db.Timestamptz(6)
+  alerts                                                     alerts[]
+  audit_logs                                                 audit_logs[]
+  domains                                                    domains[]
+  fix_plans                                                  fix_plans[]
+  magic_link_tokens                                          magic_link_tokens[]
+  notification_logs                                          notification_logs[]
+  orders                                                     orders[]
+  organisation_invitations                                   organisation_invitations[]
+  organisation_members                                       organisation_members[]
+  organisations_organisations_created_by_user_idTousers      organisations[]            @relation("organisations_created_by_user_idTousers")
+  partners                                                   partners[]
+  reports                                                    reports[]
+  scans                                                      scans[]
+  service_jobs_service_jobs_assigned_to_user_idTousers       service_jobs[]             @relation("service_jobs_assigned_to_user_idTousers")
+  service_jobs_service_jobs_user_idTousers                   service_jobs[]             @relation("service_jobs_user_idTousers")
+  sessions                                                   sessions[]
+  subscriptions                                              subscriptions[]
+  test_emails                                                test_emails[]
+  organisations_users_default_organisation_idToorganisations organisations?             @relation("users_default_organisation_idToorganisations", fields: [default_organisation_id], references: [id], onUpdate: NoAction)
+
+  @@index([created_at])
+  @@index([default_organisation_id], map: "users_default_org_idx")
+  @@index([role])
+}
+
+enum alert_status {
+  PENDING
+  SENT
+  FAILED
+  SUPPRESSED
+}
+
+enum alert_type {
+  SCORE_DROPPED
+  SENDER_FAILING
+  DELIVERY_FAILURE
+  SPOOFING_ATTEMPT
+  LOOKALIKE_DOMAIN
+  BLOCKLISTED
+  DOMAIN_EXPIRING
+  DNS_RECORD_CHANGED
+  DMARC_POLICY_CHANGED
+  FORGOTTEN_SERVICE
+  RECOVERED
+}
+
+enum artifact_status {
+  PENDING
+  GENERATING
+  READY
+  FAILED
+  EXPIRED
+  DELETED
+}
+
+enum artifact_type {
+  DNS_RECORDS_TXT
+  ZONE_FILE
+  PDF_GUIDE
+  CSV_RECORDS
+  JSON_EXPORT
+  PLATFORM_GUIDE
+  OTHER
+}
+
+enum billing_interval {
+  MONTH
+  YEAR
+}
+
+enum check_category {
+  DELIVERY
+  SECURITY
+}
+
+enum check_status {
+  PASS
+  WARN
+  FAIL
+  INFO
+  SKIPPED
+  ERROR
+}
+
+enum check_type {
+  SPF
+  DKIM
+  DMARC
+  MX
+  SENDING_SOURCES
+  TEST_EMAIL
+  LOOKALIKE_DOMAINS
+  BLOCKLISTS
+  MTA_STS
+  TLS_RPT
+  DNSSEC
+  CAA
+  DOMAIN_EXPIRY
+  FORGOTTEN_SERVICES
+}
+
+enum dmarc_disposition {
+  NONE
+  QUARANTINE
+  REJECT
+}
+
+enum fix_timing {
+  NOW
+  THIS_WEEK
+  LATER
+}
+
+enum grade {
+  A
+  B
+  C
+  D
+  E
+  F
+}
+
+enum job_status {
+  QUEUED
+  AWAITING_ACCESS
+  IN_PROGRESS
+  AWAITING_CUSTOMER
+  DONE
+  CANCELED
+}
+
+enum lookalike_kind {
+  TYPO
+  HOMOGLYPH
+  HYPHEN
+  TLD_SWAP
+  KEYWORD
+  OTHER
+}
+
+enum lookalike_status {
+  NEW
+  REVIEWED
+  DISMISSED
+  REPORTED
+  TAKEN_DOWN
+}
+
+enum mailbox_placement {
+  INBOX
+  SPAM
+  UNKNOWN
+}
+
+enum monitor_state {
+  UNKNOWN
+  HEALTHY
+  DEGRADED
+  FAILING
+  PENDING_CONFIRM
+}
+
+enum notify_status {
+  QUEUED
+  SENT
+  DELIVERED
+  BOUNCED
+  FAILED
+}
+
+enum order_status {
+  PENDING
+  PAID
+  FAILED
+  CANCELED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum org_role {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+enum payment_status {
+  SUCCEEDED
+  FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum priority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum product_type {
+  ONE_OFF
+  SUBSCRIPTION
+}
+
+enum report_status {
+  BUILDING
+  READY
+  FAILED
+  EXPIRED
+}
+
+enum retention_action {
+  NONE
+  REDACT
+  ANONYMISE
+  DELETE
+}
+
+enum scan_source {
+  WEB
+  API
+  MONITOR
+  PARTNER_REPORT
+}
+
+enum scan_status {
+  QUEUED
+  RUNNING
+  COMPLETE
+  PARTIAL
+  FAILED
+}
+
+enum sub_status {
+  INCOMPLETE
+  INCOMPLETE_EXPIRED
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  UNPAID
+  PAUSED
+  CANCELED
+}
+
+enum test_email_status {
+  QUEUED
+  WAITING
+  RECEIVED
+  EXPIRED
+  FAILED
+}
+
+enum user_role {
+  USER
+  PARTNER
+  SUPPORT
+  ADMIN
+}
+
+enum verify_method {
+  DNS_TXT
+  EMAIL
+  FILE
+}
