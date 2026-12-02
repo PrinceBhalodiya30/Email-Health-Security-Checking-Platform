@@ -22,6 +22,37 @@ export class TlsRptChecker implements DomainChecker {
 
   async execute(context: CheckerContext): Promise<CheckerResult> {
     const observedAt = new Date();
+    let hasMx: boolean;
+    try {
+      const mx = await this.dnsResolver.resolveMx(context.domain);
+      hasMx = mx.some((r) => Boolean(r.exchange) && r.exchange !== '.');
+    } catch {
+      hasMx = false;
+    }
+
+    if (!hasMx) {
+      return {
+        checkType: this.checkType,
+        category: 'DELIVERY',
+        logicalStatus: 'NOT_ASSESSED',
+        severity: 'LOW',
+        observedValue: null,
+        expectedCondition: 'Valid v=TLSRPTv1 TXT record at _smtp._tls',
+        evidence: {
+          limitation:
+            'No MX records exist for this domain; TLS-RPT check not applicable.',
+        },
+        source: 'dns-txt-tls-rpt',
+        observedAt,
+        explanation:
+          'No MX records exist for this domain; TLS-RPT check skipped.',
+        recommendationCode: null,
+        errorReason: 'No MX records exist for this domain',
+        checkerVersion: DOMAIN_CHECKER_VERSION,
+        dnsRecords: [],
+      };
+    }
+
     const queryName = `_smtp._tls.${context.domain}`;
 
     try {

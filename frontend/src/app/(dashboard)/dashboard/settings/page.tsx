@@ -67,10 +67,22 @@ function SettingsContent({
     queryFn: () => apiRequest<UserSessionItem[]>('/users/me/sessions'),
   });
 
+  const canManageTeam =
+    activeMembership?.role === 'OWNER' || activeMembership?.role === 'ADMIN';
+
   const membersQuery = useQuery({
     queryKey: ['org-members', activeOrgId],
     queryFn: () =>
       apiRequest<OrgMemberItem[]>(`/organisations/${activeOrgId}/members`),
+  });
+
+  const invitationsQuery = useQuery({
+    queryKey: ['org-invitations', activeOrgId],
+    enabled: canManageTeam,
+    queryFn: () =>
+      apiRequest<PendingInviteItem[]>(
+        `/organisations/${activeOrgId}/invitations`,
+      ),
   });
 
   const saveProfile = useMutation({
@@ -134,6 +146,9 @@ function SettingsContent({
       setStatusMsg('Invitation created and queued.');
       setInviteEmail('');
       setPendingInvites((prev) => [created, ...prev]);
+      void queryClient.invalidateQueries({
+        queryKey: ['org-invitations', activeOrgId],
+      });
     },
     onError: (e: unknown) => {
       setErrMsg(e instanceof Error ? e.message : 'Invitation failed.');
@@ -150,6 +165,9 @@ function SettingsContent({
       setErrMsg(null);
       setStatusMsg('Invitation revoked.');
       setPendingInvites((prev) => prev.filter((inv) => inv.id !== invitationId));
+      void queryClient.invalidateQueries({
+        queryKey: ['org-invitations', activeOrgId],
+      });
     },
     onError: (e: unknown) => {
       setStatusMsg(null);
@@ -387,65 +405,71 @@ function SettingsContent({
           ))}
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            inviteMember.mutate();
-          }}
-          className="mt-5 grid grid-cols-1 gap-3 border-t border-outline-subtle pt-4 sm:grid-cols-3"
-        >
-          <input
-            type="email"
-            required
-            value={inviteEmail}
-            onChange={(e) => setInviteEmail(e.target.value)}
-            placeholder="teammate@mystore.com"
-            className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px]"
-          />
-          <select
-            aria-label="Invitation role"
-            value={inviteRole}
-            onChange={(e) =>
-              setInviteRole(e.target.value as 'ADMIN' | 'MEMBER' | 'VIEWER')
-            }
-            className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px]"
-          >
-            <option value="ADMIN">ADMIN</option>
-            <option value="MEMBER">MEMBER</option>
-            <option value="VIEWER">VIEWER</option>
-          </select>
-          <Button type="submit" disabled={inviteMember.isPending}>
-            {inviteMember.isPending ? 'Inviting...' : 'Invite Member'}
-          </Button>
-        </form>
-
-        {pendingInvites.length > 0 && (
-          <div className="mt-4 space-y-2 border-t border-outline-subtle pt-4">
-            <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
-              Sent This Session
-            </p>
-            {pendingInvites.map((inv) => (
-              <div
-                key={inv.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-subtle px-3 py-2 text-[13px]"
+        {canManageTeam && (
+          <>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                inviteMember.mutate();
+              }}
+              className="mt-5 grid grid-cols-1 gap-3 border-t border-outline-subtle pt-4 sm:grid-cols-3"
+            >
+              <input
+                type="email"
+                required
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="teammate@mystore.com"
+                className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px]"
+              />
+              <select
+                aria-label="Invitation role"
+                value={inviteRole}
+                onChange={(e) =>
+                  setInviteRole(e.target.value as 'ADMIN' | 'MEMBER' | 'VIEWER')
+                }
+                className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px]"
               >
-                <div>
-                  <span className="font-medium text-on-surface">{inv.email}</span>
-                  <span className="ml-2 font-mono text-[11px] text-on-surface-muted">
-                    {inv.role}
-                  </span>
-                </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={revokeInvite.isPending}
-                  onClick={() => revokeInvite.mutate(inv.id)}
-                >
-                  Revoke
-                </Button>
+                <option value="ADMIN">ADMIN</option>
+                <option value="MEMBER">MEMBER</option>
+                <option value="VIEWER">VIEWER</option>
+              </select>
+              <Button type="submit" disabled={inviteMember.isPending}>
+                {inviteMember.isPending ? 'Inviting...' : 'Invite Member'}
+              </Button>
+            </form>
+
+            {((invitationsQuery.data ?? pendingInvites).length > 0) && (
+              <div className="mt-4 space-y-2 border-t border-outline-subtle pt-4">
+                <p className="text-[12px] font-semibold uppercase text-on-surface-muted">
+                  Pending Invitations
+                </p>
+                {(invitationsQuery.data ?? pendingInvites).map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-outline-subtle px-3 py-2 text-[13px]"
+                  >
+                    <div>
+                      <span className="font-medium text-on-surface">
+                        {inv.email}
+                      </span>
+                      <span className="ml-2 font-mono text-[11px] text-on-surface-muted">
+                        {inv.role}
+                      </span>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={revokeInvite.isPending}
+                      onClick={() => revokeInvite.mutate(inv.id)}
+                    >
+                      Revoke
+                    </Button>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
       </Card>
 

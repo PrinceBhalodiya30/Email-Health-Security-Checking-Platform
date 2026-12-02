@@ -15,7 +15,7 @@ export interface AuthUser {
   email: string;
   name: string | null;
   companyName: string | null;
-  platformRole: string;
+  platformRole: 'USER' | 'ADMIN';
   activeOrganisationId: string | null;
   defaultOrganisationId: string | null;
   emailVerifiedAt: string | null;

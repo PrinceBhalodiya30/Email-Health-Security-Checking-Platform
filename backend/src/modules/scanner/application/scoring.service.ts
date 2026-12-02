@@ -14,24 +14,107 @@ interface CheckWeightConfig {
   category: ScannerCheckCategory;
   maxScore: number;
   warnRatio: number;
+  countsTowardDelivery?: boolean;
+  countsTowardSecurity?: boolean;
 }
 
 export const CHECK_WEIGHT_TABLE: Record<ScannerCheckType, CheckWeightConfig> = {
-  MX: { category: 'DELIVERY', maxScore: 40, warnRatio: 0.6 },
-  BLOCKLISTS: { category: 'DELIVERY', maxScore: 35, warnRatio: 0.45 },
-  MTA_STS: { category: 'DELIVERY', maxScore: 15, warnRatio: 0.5 },
-  TLS_RPT: { category: 'DELIVERY', maxScore: 10, warnRatio: 0.5 },
-  DMARC: { category: 'SECURITY', maxScore: 30, warnRatio: 0.5 },
-  SPF: { category: 'SECURITY', maxScore: 25, warnRatio: 0.6 },
-  DKIM: { category: 'SECURITY', maxScore: 15, warnRatio: 0.5 },
-  DNSSEC: { category: 'SECURITY', maxScore: 10, warnRatio: 0.5 },
-  CAA: { category: 'SECURITY', maxScore: 5, warnRatio: 0.6 },
-  DOMAIN_EXPIRY: { category: 'SECURITY', maxScore: 5, warnRatio: 0.4 },
-  FORGOTTEN_SERVICES: { category: 'SECURITY', maxScore: 5, warnRatio: 0.4 },
-  LOOKALIKE_DOMAINS: { category: 'SECURITY', maxScore: 5, warnRatio: 0.6 },
+  MX: {
+    category: 'DELIVERY',
+    maxScore: 30,
+    warnRatio: 0.6,
+    countsTowardDelivery: true,
+    countsTowardSecurity: false,
+  },
+  BLOCKLISTS: {
+    category: 'DELIVERY',
+    maxScore: 10,
+    warnRatio: 0.5,
+    countsTowardDelivery: true,
+    countsTowardSecurity: false,
+  },
+  MTA_STS: {
+    category: 'DELIVERY',
+    maxScore: 5,
+    warnRatio: 0.5,
+    countsTowardDelivery: true,
+    countsTowardSecurity: false,
+  },
+  TLS_RPT: {
+    category: 'DELIVERY',
+    maxScore: 3,
+    warnRatio: 0.5,
+    countsTowardDelivery: true,
+    countsTowardSecurity: false,
+  },
+  DMARC: {
+    category: 'SECURITY',
+    maxScore: 30,
+    warnRatio: 0.5,
+    countsTowardDelivery: true,
+    countsTowardSecurity: true,
+  },
+  SPF: {
+    category: 'SECURITY',
+    maxScore: 25,
+    warnRatio: 0.6,
+    countsTowardDelivery: true,
+    countsTowardSecurity: true,
+  },
+  DKIM: {
+    category: 'SECURITY',
+    maxScore: 20,
+    warnRatio: 0.5,
+    countsTowardDelivery: true,
+    countsTowardSecurity: true,
+  },
+  DNSSEC: {
+    category: 'SECURITY',
+    maxScore: 3,
+    warnRatio: 0.5,
+    countsTowardDelivery: false,
+    countsTowardSecurity: true,
+  },
+  CAA: {
+    category: 'SECURITY',
+    maxScore: 2,
+    warnRatio: 0.6,
+    countsTowardDelivery: false,
+    countsTowardSecurity: true,
+  },
+  DOMAIN_EXPIRY: {
+    category: 'SECURITY',
+    maxScore: 5,
+    warnRatio: 0.4,
+    countsTowardDelivery: false,
+    countsTowardSecurity: true,
+  },
+  FORGOTTEN_SERVICES: {
+    category: 'SECURITY',
+    maxScore: 5,
+    warnRatio: 0.4,
+    countsTowardDelivery: false,
+    countsTowardSecurity: true,
+  },
+  LOOKALIKE_DOMAINS: {
+    category: 'SECURITY',
+    maxScore: 5,
+    warnRatio: 0.6,
+    countsTowardDelivery: false,
+    countsTowardSecurity: true,
+  },
 };
 
 const CORE_CHECK_TYPES = new Set<ScannerCheckType>(['MX', 'SPF', 'DMARC']);
+const NON_BLOCKING_PARTIAL_CHECKS = new Set<ScannerCheckType>([
+  'DKIM',
+  'DOMAIN_EXPIRY',
+]);
+const MX_DEPENDENT_CHECKS = new Set<ScannerCheckType>([
+  'MTA_STS',
+  'TLS_RPT',
+  'BLOCKLISTS',
+]);
 
 /**
  * Mirrors PostgreSQL function grade_for_score(p_score INTEGER).
@@ -93,14 +176,23 @@ export class ScoringService {
     const perCheckScores: CheckScoreEntry[] = [];
     const limitations: string[] = [];
 
+    const mxResult = results.find((r) => r.checkType === 'MX');
+    const isNoOrNullMx =
+      mxResult !== undefined &&
+      (mxResult.logicalStatus === 'FAIL' || mxResult.evidence?.nullMx === true);
+
     let deliveryEarned = 0;
     let deliveryMax = 0;
     let securityEarned = 0;
     let securityMax = 0;
+    let totalEarned = 0;
+    let totalMax = 0;
     let assessedCoreCount = 0;
     let assessedCount = 0;
     let notAssessedCount = 0;
     let errorCount = 0;
+    let blockingNotAssessedCount = 0;
+    let blockingErrorCount = 0;
 
     for (const result of results) {
       const weight = CHECK_WEIGHT_TABLE[result.checkType];
@@ -119,20 +211,35 @@ export class ScoringService {
           weight.warnRatio,
         );
 
-        if (weight.category === 'DELIVERY') {
+        totalEarned += score;
+        totalMax += weight.maxScore;
+
+        if (weight.countsTowardDelivery ?? weight.category === 'DELIVERY') {
           deliveryEarned += score;
           deliveryMax += weight.maxScore;
-        } else {
+        }
+        if (weight.countsTowardSecurity ?? weight.category === 'SECURITY') {
           securityEarned += score;
           securityMax += weight.maxScore;
         }
       } else if (result.logicalStatus === 'NOT_ASSESSED') {
         const reason = result.errorReason ?? result.explanation;
         notAssessedCount += 1;
+        const skippedForNoMx =
+          isNoOrNullMx && MX_DEPENDENT_CHECKS.has(result.checkType);
+        if (
+          !NON_BLOCKING_PARTIAL_CHECKS.has(result.checkType) &&
+          !skippedForNoMx
+        ) {
+          blockingNotAssessedCount += 1;
+        }
         limitations.push(`${result.checkType} was not assessed (${reason})`);
       } else if (result.logicalStatus === 'ERROR') {
         const reason = result.errorReason ?? result.explanation;
         errorCount += 1;
+        if (!NON_BLOCKING_PARTIAL_CHECKS.has(result.checkType)) {
+          blockingErrorCount += 1;
+        }
         limitations.push(
           `${result.checkType} encountered a technical error (${reason})`,
         );
@@ -149,12 +256,11 @@ export class ScoringService {
     }
 
     const scoreDelivery =
-      deliveryMax > 0 ? Math.round((deliveryEarned / deliveryMax) * 100) : null;
+      !isNoOrNullMx && deliveryMax > 0
+        ? Math.round((deliveryEarned / deliveryMax) * 100)
+        : null;
     const scoreSecurity =
       securityMax > 0 ? Math.round((securityEarned / securityMax) * 100) : null;
-
-    const totalMax = deliveryMax + securityMax;
-    const totalEarned = deliveryEarned + securityEarned;
 
     // Require at least 2 core checks (MX, SPF, DMARC) to present a total score
     const hasSufficientCoreEvidence = assessedCoreCount >= 2 && totalMax > 0;
@@ -170,8 +276,8 @@ export class ScoringService {
 
     const finalScanStatus = resolveFinalScanStatus(
       assessedCount,
-      errorCount,
-      notAssessedCount,
+      blockingErrorCount,
+      blockingNotAssessedCount,
       hasSufficientCoreEvidence,
       scoreTotal,
     );

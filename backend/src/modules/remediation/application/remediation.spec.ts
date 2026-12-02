@@ -86,8 +86,8 @@ describe('Phase 6 Remediation, Fix Wizard, Fix Pack, and Report History', () => 
       expect(recs).toHaveLength(3);
       expect(recs.map((r) => r.affectedCheck)).toEqual([
         'SPF',
-        'DMARC',
         'DKIM',
+        'DMARC',
       ]);
 
       // SPF multi-record safety
@@ -95,13 +95,145 @@ describe('Phase 6 Remediation, Fix Wizard, Fix Pack, and Report History', () => 
       expect(recs[0].suggestedAction).toContain('legitimate sending service');
       expect(recs[0].suggestedAction).toContain('<= 10');
 
-      // DMARC enforcement warning
-      expect(recs[1].suggestedAction).toContain('p=none');
-      expect(recs[1].suggestedAction).toContain('p=quarantine');
-      expect(recs[1].suggestedAction).toContain('p=reject');
-
       // DKIM never invents private keys
-      expect(recs[2].suggestedAction).toContain('Never invent');
+      expect(recs[1].suggestedAction).toContain('Never invent');
+
+      // DMARC enforcement warning
+      expect(recs[2].suggestedAction).toContain('p=none');
+      expect(recs[2].suggestedAction).toContain('p=quarantine');
+      expect(recs[2].suggestedAction).toContain('p=reject');
+    });
+
+    it('orders fix recommendations with SPF, DKIM, DMARC, MX, DOMAIN_EXPIRY first and extra protection last', () => {
+      const recs = engine.generate([
+        {
+          checkType: 'CAA',
+          status: 'WARN',
+          summary: 'No CAA',
+          observedValue: null,
+          recommendationCode: 'ADD_CAA_RECORDS',
+          evidence: null,
+        },
+        {
+          checkType: 'DOMAIN_EXPIRY',
+          status: 'WARN',
+          summary: 'Expiring soon',
+          observedValue: null,
+          recommendationCode: 'RENEW_DOMAIN_SOON',
+          evidence: null,
+        },
+        {
+          checkType: 'MTA_STS',
+          status: 'WARN',
+          summary: 'No MTA-STS',
+          observedValue: null,
+          recommendationCode: 'ADD_MTA_STS',
+          evidence: null,
+        },
+        {
+          checkType: 'TLS_RPT',
+          status: 'WARN',
+          summary: 'No TLS-RPT',
+          observedValue: null,
+          recommendationCode: 'ADD_TLS_RPT',
+          evidence: null,
+        },
+        {
+          checkType: 'DNSSEC',
+          status: 'WARN',
+          summary: 'No DNSSEC',
+          observedValue: null,
+          recommendationCode: 'ENABLE_DNSSEC',
+          evidence: null,
+        },
+        {
+          checkType: 'FORGOTTEN_SERVICES',
+          status: 'WARN',
+          summary: 'Dangling CNAME',
+          observedValue: null,
+          recommendationCode: 'REMOVE_DANGLING_CNAME',
+          evidence: null,
+        },
+        {
+          checkType: 'MX',
+          status: 'WARN',
+          summary: 'Single MX',
+          observedValue: null,
+          recommendationCode: 'ADD_BACKUP_MX',
+          evidence: null,
+        },
+        {
+          checkType: 'DMARC',
+          status: 'WARN',
+          summary: 'p=none',
+          observedValue: null,
+          recommendationCode: 'ENFORCE_DMARC_POLICY',
+          evidence: null,
+        },
+        {
+          checkType: 'DKIM',
+          status: 'WARN',
+          summary: 'Empty p=',
+          observedValue: null,
+          recommendationCode: 'ROTATE_DKIM_KEY',
+          evidence: null,
+        },
+        {
+          checkType: 'SPF',
+          status: 'FAIL',
+          summary: 'No SPF',
+          observedValue: null,
+          recommendationCode: 'ADD_SPF_RECORD',
+          evidence: null,
+        },
+      ]);
+
+      expect(recs.map((r) => r.affectedCheck)).toEqual([
+        'SPF',
+        'DKIM',
+        'DMARC',
+        'MX',
+        'DOMAIN_EXPIRY',
+        'FORGOTTEN_SERVICES',
+        'MTA_STS',
+        'TLS_RPT',
+        'DNSSEC',
+        'CAA',
+      ]);
+      expect(recs.slice(0, 5).map((r) => r.affectedCheck)).not.toEqual(
+        expect.arrayContaining(['MTA_STS', 'TLS_RPT', 'CAA', 'DNSSEC']),
+      );
+    });
+
+    it('puts MX first when MX fails', () => {
+      const recs = engine.generate([
+        {
+          checkType: 'SPF',
+          status: 'FAIL',
+          summary: 'No SPF',
+          observedValue: null,
+          recommendationCode: 'ADD_SPF_RECORD',
+          evidence: null,
+        },
+        {
+          checkType: 'DMARC',
+          status: 'FAIL',
+          summary: 'No DMARC',
+          observedValue: null,
+          recommendationCode: 'ADD_DMARC_RECORD',
+          evidence: null,
+        },
+        {
+          checkType: 'MX',
+          status: 'FAIL',
+          summary: 'No MX',
+          observedValue: null,
+          recommendationCode: 'ADD_MX_RECORDS',
+          evidence: null,
+        },
+      ]);
+
+      expect(recs.map((r) => r.affectedCheck)).toEqual(['MX', 'SPF', 'DMARC']);
     });
   });
 

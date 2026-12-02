@@ -38,6 +38,7 @@ interface SpfRecursiveState {
   evaluatedDomains: string[];
   macroTargetsSkipped: string[];
   truncatedAtLimit: boolean;
+  redirectedAllQualifier: string | null;
 }
 
 function isValidSpfMechanism(token: string): boolean {
@@ -228,10 +229,13 @@ export class SpfChecker implements DomainChecker {
         evaluatedDomains: [],
         macroTargetsSkipped: [],
         truncatedAtLimit: false,
+        redirectedAllQualifier: null,
       };
-      const initialTargets = [
-        ...includes,
-        ...(redirectTarget ? [redirectTarget] : []),
+      const initialTargets: Array<{ domain: string; isRedirect: boolean }> = [
+        ...includes.map((d) => ({ domain: d, isRedirect: false })),
+        ...(redirectTarget && allQualifier === null
+          ? [{ domain: redirectTarget, isRedirect: true }]
+          : []),
       ];
       await this.evaluateSpfTargets(
         initialTargets,
@@ -239,6 +243,9 @@ export class SpfChecker implements DomainChecker {
         new Set([context.domain.toLowerCase()]),
         state,
       );
+
+      const effectiveAllQualifier =
+        allQualifier ?? state.redirectedAllQualifier;
 
       if (state.loopDetected) {
         return {
@@ -321,7 +328,35 @@ export class SpfChecker implements DomainChecker {
         };
       }
 
-      const missingStrictAll = allQualifier === null || allQualifier === '?';
+      if (effectiveAllQualifier === '+') {
+        return {
+          checkType: this.checkType,
+          category: 'SECURITY',
+          logicalStatus: 'FAIL',
+          severity: 'CRITICAL',
+          observedValue: raw,
+          expectedCondition: 'SPF should end with -all or ~all, never +all',
+          evidence: {
+            spfRecords,
+            allQualifier: effectiveAllQualifier,
+            redirectTarget,
+            totalLookupCount: state.totalLookupCount,
+            evaluatedDomains: state.evaluatedDomains,
+            detectedSenders,
+          },
+          source: resolverSource,
+          observedAt,
+          explanation:
+            'SPF uses +all, allowing any server on the internet to pass SPF for this domain.',
+          recommendationCode: 'FIX_SPF_PLUS_ALL',
+          errorReason: null,
+          checkerVersion: DOMAIN_CHECKER_VERSION,
+          dnsRecords: [dnsRecord],
+        };
+      }
+
+      const missingStrictAll =
+        effectiveAllQualifier === null || effectiveAllQualifier === '?';
       const hasNestedIssues =
         state.lookupErrors.length > 0 || state.voidLookupCount > 0;
       const isWarning = missingStrictAll || hasNestedIssues;
@@ -349,7 +384,7 @@ export class SpfChecker implements DomainChecker {
           spfRecords,
           includes,
           redirectTarget,
-          allQualifier,
+          allQualifier: effectiveAllQualifier,
           topLevelLookupCount: lookupCount,
           totalLookupCount: state.totalLookupCount,
           voidLookupCount: state.voidLookupCount,
@@ -422,7 +457,7 @@ export class SpfChecker implements DomainChecker {
   }
 
   private async evaluateSpfTargets(
-    targets: string[],
+    targets: Array<{ domain: string; isRedirect: boolean }>,
     depth: number,
     pathDomains: Set<string>,
     state: SpfRecursiveState,
@@ -460,11 +495,12 @@ export class SpfChecker implements DomainChecker {
   }
 
   private async evaluateSingleTarget(
-    target: string,
+    targetEntry: { domain: string; isRedirect: boolean },
     depth: number,
     pathDomains: Set<string>,
     state: SpfRecursiveState,
   ): Promise<void> {
+    const { domain: target, isRedirect } = targetEntry;
     if (target.includes('%{')) {
       state.macroTargetsSkipped.push(target);
       return;
@@ -491,9 +527,16 @@ export class SpfChecker implements DomainChecker {
       const parsed = parseSpfTokens(spf.trim().split(/\s+/).slice(1));
       state.totalLookupCount += parsed.lookupCount;
 
-      const childTargets = [
-        ...parsed.includes,
-        ...(parsed.redirectTarget ? [parsed.redirectTarget] : []),
+      if (isRedirect && parsed.allQualifier !== null) {
+        state.redirectedAllQualifier = parsed.allQualifier;
+      }
+
+      const childTargets: Array<{ domain: string; isRedirect: boolean }> = [
+        ...parsed.includes.map((d) => ({ domain: d, isRedirect: false })),
+        ...(parsed.redirectTarget &&
+        (!isRedirect || parsed.allQualifier === null)
+          ? [{ domain: parsed.redirectTarget, isRedirect }]
+          : []),
       ];
       if (childTargets.length > 0) {
         const nextPath = new Set(pathDomains);

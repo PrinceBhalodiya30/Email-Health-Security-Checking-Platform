@@ -16,6 +16,52 @@ import {
   isDnsNotFoundError,
 } from './checker.constants';
 
+const MAX_DKIM_SELECTORS = 20;
+const MAX_SPF_INCLUDE_DEPTH = 6;
+const MAX_SPF_INCLUDE_LOOKUPS = 15;
+
+const SPF_SENDER_SELECTOR_MAP: Array<{
+  platform: string;
+  pattern: RegExp;
+  selectors: string[];
+}> = [
+  {
+    platform: 'Shopify',
+    pattern: /shopify/i,
+    selectors: ['dkim', 's1', 's2', 'shopify'],
+  },
+  {
+    platform: 'Klaviyo',
+    pattern: /klaviyo/i,
+    selectors: ['kl', 'kl2', 'k1', 'k2', 's1', 's2'],
+  },
+  {
+    platform: 'SendGrid',
+    pattern: /sendgrid/i,
+    selectors: ['s1', 's2', 'smtpapi'],
+  },
+  {
+    platform: 'Mailchimp',
+    pattern: /mcsv\.net|rsgsv\.net|mcdlv\.net|mailchimp/i,
+    selectors: ['k1', 'k2', 'k3'],
+  },
+  {
+    platform: 'Microsoft 365',
+    pattern: /protection\.outlook\.com|outlook\.com/i,
+    selectors: ['selector1', 'selector2'],
+  },
+  {
+    platform: 'Google Workspace',
+    pattern: /_spf\.google\.com|google\.com/i,
+    selectors: ['google'],
+  },
+];
+
+interface EvaluatedSpfInclude {
+  domain: string;
+  platform: string | null;
+}
+
 @Injectable()
 export class DkimChecker implements DomainChecker {
   readonly checkType = 'DKIM' as const;
@@ -32,11 +78,19 @@ export class DkimChecker implements DomainChecker {
       'DKIM_SELECTORS',
       'default,google,selector1,selector2,k1,s1,s2,dkim,mail,zoho',
     );
-    const selectors = rawSelectors
+    const defaultSelectors = rawSelectors
       .split(',')
       .map((s) => s.trim().toLowerCase())
-      .filter((s) => /^[a-z0-9._-]+$/.test(s))
-      .slice(0, 12);
+      .filter((s) => /^[a-z0-9._-]+$/.test(s));
+
+    const { spfDerivedSelectors, evaluatedIncludes } =
+      await this.resolveSpfDerivedSelectors(context.domain);
+    const allCandidateSelectors = [
+      ...new Set([...spfDerivedSelectors, ...defaultSelectors]),
+    ];
+    const selectorsTruncated =
+      allCandidateSelectors.length > MAX_DKIM_SELECTORS;
+    const selectors = allCandidateSelectors.slice(0, MAX_DKIM_SELECTORS);
 
     const selectorOutcomes = await Promise.all(
       selectors.map((selector) =>
@@ -88,6 +142,9 @@ export class DkimChecker implements DomainChecker {
       }
 
       // Selector discovery is inherently incomplete: never mark missing guessed selectors as FAIL
+      const truncationNote = selectorsTruncated
+        ? ` Selector list truncated to ${MAX_DKIM_SELECTORS} of ${allCandidateSelectors.length} candidates.`
+        : '';
       return {
         checkType: this.checkType,
         category: 'SECURITY',
@@ -98,11 +155,15 @@ export class DkimChecker implements DomainChecker {
           'Valid DKIM public key published at active selector._domainkey.domain',
         evidence: {
           checkedSelectors: selectors,
+          spfDerivedSelectors,
+          evaluatedIncludes,
+          selectorsTruncated,
+          totalCandidateSelectors: allCandidateSelectors.length,
           note: 'DKIM selectors are domain/provider-specific; absence of common selectors does not prove DKIM is missing.',
         },
         source: 'dns-txt-dkim',
         observedAt,
-        explanation: `No DKIM records matched common selectors (${selectors.join(', ')}). Selector discovery is incomplete without knowing your sender's exact selector.`,
+        explanation: `No DKIM records matched common selectors (${selectors.join(', ')}).${truncationNote} Selector discovery is incomplete without knowing your sender's exact selector.`,
         recommendationCode: 'VERIFY_DKIM_SELECTOR',
         errorReason:
           'No matching DKIM selector discovered from common selector list',
@@ -113,6 +174,9 @@ export class DkimChecker implements DomainChecker {
 
     const validFound = foundSelectors.filter((f) => f.validKey);
     const hasRevokedOnly = validFound.length === 0;
+    const truncationNote = selectorsTruncated
+      ? ` (selector list truncated to ${MAX_DKIM_SELECTORS} of ${allCandidateSelectors.length} candidates)`
+      : '';
 
     return {
       checkType: this.checkType,
@@ -123,6 +187,10 @@ export class DkimChecker implements DomainChecker {
       expectedCondition: 'Valid non-empty DKIM public key (p=...)',
       evidence: {
         checkedSelectors: selectors,
+        spfDerivedSelectors,
+        evaluatedIncludes,
+        selectorsTruncated,
+        totalCandidateSelectors: allCandidateSelectors.length,
         foundSelectors: foundSelectors.map((f) => ({
           selector: f.selector,
           validKey: f.validKey,
@@ -131,8 +199,8 @@ export class DkimChecker implements DomainChecker {
       source: 'dns-txt-dkim',
       observedAt,
       explanation: hasRevokedOnly
-        ? 'DKIM selector record(s) found, but the public key appears empty/revoked (p=).'
-        : `Valid DKIM public key record found for selector(s): ${validFound.map((f) => f.selector).join(', ')}.`,
+        ? `DKIM selector record(s) found, but the public key appears empty/revoked (p=).${truncationNote}`
+        : `Valid DKIM public key record found for selector(s): ${validFound.map((f) => f.selector).join(', ')}.${truncationNote}`,
       recommendationCode: hasRevokedOnly ? 'ROTATE_DKIM_KEY' : null,
       errorReason: null,
       checkerVersion: DOMAIN_CHECKER_VERSION,
@@ -186,6 +254,106 @@ export class DkimChecker implements DomainChecker {
           ? null
           : getDnsErrorMessage(error),
       };
+    }
+  }
+
+  private async resolveSpfDerivedSelectors(domain: string): Promise<{
+    spfDerivedSelectors: string[];
+    evaluatedIncludes: EvaluatedSpfInclude[];
+  }> {
+    const derived: string[] = [];
+    const evaluatedIncludes: EvaluatedSpfInclude[] = [];
+    const visited = new Set<string>();
+    const state = { lookups: 0 };
+
+    await this.collectSpfIncludesRecursive(
+      domain.toLowerCase(),
+      0,
+      visited,
+      state,
+      evaluatedIncludes,
+      derived,
+      false,
+    );
+
+    return {
+      spfDerivedSelectors: [...new Set(derived)],
+      evaluatedIncludes,
+    };
+  }
+
+  private async collectSpfIncludesRecursive(
+    domain: string,
+    depth: number,
+    visited: Set<string>,
+    state: { lookups: number },
+    evaluatedIncludes: EvaluatedSpfInclude[],
+    derived: string[],
+    recordTarget: boolean,
+  ): Promise<void> {
+    if (
+      depth > MAX_SPF_INCLUDE_DEPTH ||
+      state.lookups >= MAX_SPF_INCLUDE_LOOKUPS ||
+      visited.has(domain)
+    ) {
+      return;
+    }
+    visited.add(domain);
+
+    if (recordTarget) {
+      const matched = SPF_SENDER_SELECTOR_MAP.find((m) =>
+        m.pattern.test(domain),
+      );
+      evaluatedIncludes.push({
+        domain,
+        platform: matched?.platform ?? null,
+      });
+      if (matched) {
+        derived.push(...matched.selectors);
+      }
+    }
+
+    try {
+      const txtRows = await this.dnsResolver.resolveTxt(domain);
+      const spf = txtRows
+        .map((chunks) => chunks.join(''))
+        .find((s) => /^v=spf1(\s|$)/i.test(s.trim()));
+
+      if (!spf) {
+        return;
+      }
+
+      const tokens = spf.trim().split(/\s+/).slice(1);
+      for (const token of tokens) {
+        if (state.lookups >= MAX_SPF_INCLUDE_LOOKUPS) {
+          break;
+        }
+        const stripped = token.replace(/^[+\-~?]/, '').toLowerCase();
+        if (
+          !stripped.startsWith('include:') &&
+          !stripped.startsWith('redirect=')
+        ) {
+          continue;
+        }
+        const target = stripped.startsWith('include:')
+          ? stripped.slice('include:'.length)
+          : stripped.slice('redirect='.length);
+        if (!target || target.includes('%{')) {
+          continue;
+        }
+        state.lookups += 1;
+        await this.collectSpfIncludesRecursive(
+          target,
+          depth + 1,
+          visited,
+          state,
+          evaluatedIncludes,
+          derived,
+          true,
+        );
+      }
+    } catch {
+      // Ignore transient/missing TXT on nested SPF include during DKIM hint discovery
     }
   }
 }

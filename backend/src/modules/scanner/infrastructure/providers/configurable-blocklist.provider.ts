@@ -133,7 +133,21 @@ export class ConfigurableBlocklistProvider implements BlocklistProvider {
 
     try {
       const answers = await this.dnsResolver.resolveA(query);
-      const listed = answers.some((a) => a.startsWith('127.0.0.'));
+      const informationalOnly =
+        answers.length > 0 &&
+        answers.every((a) => a.startsWith('127.255.255.'));
+      if (informationalOnly) {
+        return {
+          provider,
+          target: ip,
+          status: 'UNAVAILABLE',
+          observedAt: new Date(),
+          detail: `Provider returned informational/rate-limit code ${answers.join(', ')}`,
+        };
+      }
+      const listed = answers.some(
+        (a) => a.startsWith('127.0.0.') && !a.startsWith('127.255.255.'),
+      );
       return {
         provider,
         target: ip,

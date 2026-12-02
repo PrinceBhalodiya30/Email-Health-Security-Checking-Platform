@@ -55,9 +55,7 @@ export class LookalikeDomainsChecker implements DomainChecker {
       severity: 'LOW',
       observedValue:
         activeSignals.length > 0
-          ? activeSignals
-              .map((s) => `${s.candidate} [${s.classification}]`)
-              .join(', ')
+          ? activeSignals.map((s) => s.candidate).join(', ')
           : '0 active signals in bounded sample',
       expectedCondition:
         'Bounded typo/homoglyph sample checked for active DNS risk signals',
@@ -73,7 +71,7 @@ export class LookalikeDomainsChecker implements DomainChecker {
       observedAt,
       explanation:
         activeSignals.length > 0
-          ? `Observed ${activeSignals.length} resolving lookalike candidate(s) (${potentialImpersonationCount} potential impersonation, ${activeVariantCount} active variant). Ownership and malicious intent are unconfirmed; informational signal only.`
+          ? 'We found similar domains. Check you own them.'
           : `No active DNS records found across ${candidates.length} sampled typo/lookalike variants.`,
       recommendationCode:
         activeSignals.length > 0 ? 'MONITOR_LOOKALIKE_DOMAINS' : null,

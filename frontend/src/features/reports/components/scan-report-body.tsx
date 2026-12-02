@@ -13,6 +13,13 @@ import { Card } from '@/components/ui/card';
 import { CHECK_METADATA_BY_TYPE } from '@/lib/constants/checks';
 import { PublicScanCheck, PublicScanReportResponse } from '@/types/public-scan';
 
+const EXTRA_PROTECTION_CHECK_TYPES = new Set([
+  'CAA',
+  'DNSSEC',
+  'MTA_STS',
+  'TLS_RPT',
+]);
+
 function gradeColor(grade: string | null): string {
   switch (grade) {
     case 'A':
@@ -133,6 +140,16 @@ export function ScanReportBody({
 }>) {
   const limitations = report.summary?.limitations ?? [];
   const scannedAt = report.completedAt ?? report.requestedAt;
+  const mainChecks = report.checks.filter(
+    (check) => !EXTRA_PROTECTION_CHECK_TYPES.has(check.checkType),
+  );
+  const extraProtectionChecks = report.checks.filter((check) =>
+    EXTRA_PROTECTION_CHECK_TYPES.has(check.checkType),
+  );
+  const mxCheck = report.checks.find((check) => check.checkType === 'MX');
+  const isNoOrNullMx =
+    mxCheck !== undefined &&
+    (mxCheck.status === 'FAIL' || mxCheck.evidenceSummary?.nullMx === true);
 
   return (
     <div className="space-y-8">
@@ -196,10 +213,12 @@ export function ScanReportBody({
           <p className="mt-3 text-[32px] font-bold text-on-surface">
             {report.scores.delivery !== null
               ? `${report.scores.delivery}/100`
-              : 'Unavailable'}
+              : isNoOrNullMx
+                ? 'Not applicable'
+                : 'Unavailable'}
           </p>
           <p className="mt-1 text-[13px] text-on-surface-subtle">
-            MX, MTA-STS, TLS-RPT &amp; Blocklist checks
+            MX, SPF, DKIM, DMARC, Blocklists &amp; transport
           </p>
         </Card>
 
@@ -213,7 +232,7 @@ export function ScanReportBody({
               : 'Unavailable'}
           </p>
           <p className="mt-1 text-[13px] text-on-surface-subtle">
-            SPF, DKIM, DMARC, CAA, DNSSEC &amp; Domain Risk
+            SPF, DKIM, DMARC, Domain Risk &amp; extra protection
           </p>
         </Card>
       </div>
@@ -231,8 +250,9 @@ export function ScanReportBody({
             />
             <div>
               <h2 className="text-[16px] font-semibold">
-                Partial Scan Completeness — Unassessed Checks Are Excluded From
-                Penalties
+                {report.status === 'PARTIAL'
+                  ? "Some checks couldn't be completed — Unassessed Checks Are Excluded From Penalties"
+                  : 'Optional Checks Not Assessed — Excluded From Penalties'}
               </h2>
               <p className="mt-1 text-[13px]">
                 Checks marked NOT ASSESSED or ERROR were not penalized in your
@@ -250,19 +270,19 @@ export function ScanReportBody({
         </section>
       )}
 
-      {/* 12-Check Diagnostic Breakdown */}
+      {/* Main Diagnostic Checks */}
       <section aria-labelledby="checks-heading">
         <div className="mb-3 flex items-center justify-between">
           <h2 id="checks-heading" className="text-[22px] font-semibold">
-            12-Check Diagnostic Breakdown
+            Core Email &amp; Domain Checks
           </h2>
           <span className="text-[13px] text-on-surface-muted">
             Click any row to inspect observed DNS evidence
           </span>
         </div>
         <Card className="overflow-hidden p-0">
-          {report.checks.length > 0 ? (
-            report.checks.map((check) => (
+          {mainChecks.length > 0 ? (
+            mainChecks.map((check) => (
               <CheckRow key={check.checkType} check={check} />
             ))
           ) : (
@@ -272,6 +292,28 @@ export function ScanReportBody({
           )}
         </Card>
       </section>
+
+      {/* Extra protection */}
+      {extraProtectionChecks.length > 0 && (
+        <section aria-labelledby="extra-protection-heading">
+          <div className="mb-3 flex items-center justify-between">
+            <h2
+              id="extra-protection-heading"
+              className="text-[22px] font-semibold"
+            >
+              Extra protection
+            </h2>
+            <span className="text-[13px] text-on-surface-muted">
+              Optional advanced security and transport checks
+            </span>
+          </div>
+          <Card className="overflow-hidden p-0">
+            {extraProtectionChecks.map((check) => (
+              <CheckRow key={check.checkType} check={check} />
+            ))}
+          </Card>
+        </section>
+      )}
 
       {/* Prioritized Safe Recommendations */}
       <section aria-labelledby="recommendations-heading">

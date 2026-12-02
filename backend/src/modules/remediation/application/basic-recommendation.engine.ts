@@ -133,6 +133,21 @@ const CHECK_RECOMMENDATION_RULES: Record<string, RecommendationTemplate> = {
   },
 };
 
+const FIX_PRIORITY_ORDER: Record<string, number> = {
+  SPF: 1,
+  DKIM: 2,
+  DMARC: 3,
+  MX: 4,
+  DOMAIN_EXPIRY: 5,
+  BLOCKLISTS: 6,
+  FORGOTTEN_SERVICES: 7,
+  LOOKALIKE_DOMAINS: 8,
+  MTA_STS: 9,
+  TLS_RPT: 10,
+  DNSSEC: 11,
+  CAA: 12,
+};
+
 @Injectable()
 export class BasicRecommendationEngine {
   generate(
@@ -158,6 +173,11 @@ export class BasicRecommendationEngine {
       }
 
       if (check.status !== 'WARN' && check.status !== 'FAIL') {
+        continue;
+      }
+
+      if (check.checkType === 'BLOCKLISTS' && check.status === 'WARN') {
+        // Partial DNSBL unavailability is not a confirmed listing; avoid false delisting advice.
         continue;
       }
 
@@ -188,6 +208,22 @@ export class BasicRecommendationEngine {
         assessmentRequired: false,
       });
     }
+
+    const mxFailed = checks.some(
+      (c) => c.checkType === 'MX' && c.status === 'FAIL',
+    );
+
+    recommendations.sort((a, b) => {
+      const priorityA =
+        mxFailed && a.affectedCheck === 'MX'
+          ? 0
+          : (FIX_PRIORITY_ORDER[a.affectedCheck] ?? 99);
+      const priorityB =
+        mxFailed && b.affectedCheck === 'MX'
+          ? 0
+          : (FIX_PRIORITY_ORDER[b.affectedCheck] ?? 99);
+      return priorityA - priorityB;
+    });
 
     return recommendations;
   }

@@ -41,7 +41,7 @@ export class HttpRdapProvider implements RdapProvider {
     private readonly configService: ConfigService,
     private readonly httpClient: SafeHttpClientService,
     private readonly prisma: PrismaService,
-  ) {}
+  ) { }
 
   async lookupDomain(domain: string): Promise<RdapLookupResult> {
     const enabled = this.configService.get<boolean>('RDAP_ENABLED', true);
@@ -70,7 +70,38 @@ export class HttpRdapProvider implements RdapProvider {
       };
     }
 
+    const fallbackUrl = `https://rdap.org/domain/${encodeURIComponent(domain)}`;
     const targetUrl = await this.resolveRdapUrl(domain);
+    const candidateUrls =
+      targetUrl === fallbackUrl ? [targetUrl] : [targetUrl, fallbackUrl];
+
+    let lastFailure: RdapLookupResult | null = null;
+    for (const url of candidateUrls) {
+      const attempt = await this.lookupFromUrl(url, domain, cacheKey);
+      if (attempt.status === 'FOUND' || attempt.status === 'REDACTED' || attempt.status === 'NOT_FOUND') {
+        return attempt;
+      }
+      lastFailure = attempt;
+    }
+
+    return (
+      lastFailure ?? {
+        status: 'ERROR',
+        source: targetUrl,
+        observedAt: new Date(),
+        expiresAt: null,
+        registrar: null,
+        domainStatus: [],
+        reason: 'RDAP lookup failed',
+      }
+    );
+  }
+
+  private async lookupFromUrl(
+    targetUrl: string,
+    _domain: string,
+    cacheKey: string,
+  ): Promise<RdapLookupResult> {
     try {
       const response = await this.fetchWithBoundedRetry(targetUrl);
 
@@ -113,9 +144,9 @@ export class HttpRdapProvider implements RdapProvider {
 
       const expiryEvent = Array.isArray(parsed.events)
         ? parsed.events.find(
-            (e) =>
-              e.eventAction === 'expiration' && typeof e.eventDate === 'string',
-          )
+          (e) =>
+            e.eventAction === 'expiration' && typeof e.eventDate === 'string',
+        )
         : undefined;
       const expiresAt = expiryEvent?.eventDate ?? null;
 
@@ -230,12 +261,19 @@ export class HttpRdapProvider implements RdapProvider {
     const opts = {
       allowHttp: false,
       maxRedirects: 3,
-      timeoutMs: 5_000,
+      timeoutMs: 8_000,
       maxResponseBytes: 524_288,
       headers: RDAP_HEADERS,
     };
 
-    const first = await this.httpClient.get(url, opts);
+    let first;
+    try {
+      first = await this.httpClient.get(url, opts);
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return this.httpClient.get(url, opts);
+    }
+
     if (first.statusCode !== 429 && first.statusCode < 500) {
       return first;
     }

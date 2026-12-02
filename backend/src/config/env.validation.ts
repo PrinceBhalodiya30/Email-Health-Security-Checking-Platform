@@ -241,6 +241,10 @@ export class EnvironmentVariables {
   @IsString()
   @IsOptional()
   DISPOSABLE_EMAIL_FALLBACK_POLICY: string = 'ALLOW_WITH_RATE_LIMIT';
+
+  @IsString()
+  @IsOptional()
+  ADMIN_EMAILS: string = '';
 }
 
 export function validateEnv(

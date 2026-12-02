@@ -1,5 +1,10 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import {
+  DNS_RESOLVER,
+  DnsLookupError,
+  DnsResolver,
+} from '../../../infrastructure/dns/dns-resolver.interface';
 import { DOMAIN_CHECKER_VERSION } from '../infrastructure/checkers/checker.constants';
 import { DomainChecker, SCANNER_CHECKERS } from '../domain/checker.interface';
 import {
@@ -40,6 +45,9 @@ export class ScanOrchestratorService {
     @Inject(SCANNER_REPOSITORY)
     private readonly scannerRepository: ScannerRepositoryPort,
     private readonly configService: ConfigService,
+    @Optional()
+    @Inject(DNS_RESOLVER)
+    private readonly dnsResolver?: DnsResolver,
   ) {}
 
   async runScan(command: RunScanCommand): Promise<RunScanOutcome> {
@@ -58,15 +66,25 @@ export class ScanOrchestratorService {
       rulesVersion,
     };
 
-    const results = await this.executeWithConcurrency(
-      this.checkers,
-      concurrency,
-      async (checker) => this.runCheckerSafely(checker, context),
-    );
+    const isNonexistent = await this.isDomainNxdomain(command.domain);
+    const rawResults = isNonexistent
+      ? this.buildNxdomainResults(command.domain)
+      : await this.executeWithConcurrency(
+          this.checkers,
+          concurrency,
+          async (checker) => this.runCheckerSafely(checker, context),
+        );
+    const results = isNonexistent
+      ? rawResults
+      : this.applyIntentionalNoEmailDomainRules(rawResults);
 
-    const findings = this.findingGenerator.generate(results);
+    const findings = isNonexistent
+      ? []
+      : this.findingGenerator.generate(results);
     const scores = this.scoringService.calculate(results, rulesVersion);
-    const detectedProviders = this.extractDetectedProviders(results);
+    const detectedProviders = isNonexistent
+      ? {}
+      : this.extractDetectedProviders(results);
 
     const committed = await this.scannerRepository.persistScanExecution({
       scanId: command.scanId,
@@ -90,6 +108,117 @@ export class ScanOrchestratorService {
       checksCount: results.length,
       findingsCount: findings.length,
     };
+  }
+
+  private applyIntentionalNoEmailDomainRules(
+    results: CheckerResult[],
+  ): CheckerResult[] {
+    const mx = results.find((r) => r.checkType === 'MX');
+    const spf = results.find((r) => r.checkType === 'SPF');
+    const dmarc = results.find((r) => r.checkType === 'DMARC');
+
+    const isNullMx = mx?.evidence?.nullMx === true;
+    const isStrictSpf =
+      spf?.logicalStatus === 'PASS' &&
+      (spf?.evidence?.allQualifier === '-' ||
+        spf?.evidence?.allQualifier === '-all');
+    const isRejectDmarc =
+      dmarc?.logicalStatus === 'PASS' && dmarc?.evidence?.policy === 'reject';
+
+    if (!isNullMx || !isStrictSpf || !isRejectDmarc) {
+      return results;
+    }
+
+    return results.map((result) => {
+      if (result.checkType === 'MX' && result.logicalStatus === 'WARNING') {
+        return {
+          ...result,
+          logicalStatus: 'PASS',
+          severity: 'LOW',
+          recommendationCode: null,
+          explanation:
+            'Null MX (.) with SPF -all and DMARC p=reject confirms this domain is intentionally configured not to send or receive email.',
+          evidence: {
+            ...result.evidence,
+            intentionalNoEmailDomain: true,
+          },
+        };
+      }
+
+      if (result.checkType === 'DKIM' && result.logicalStatus === 'WARNING') {
+        const foundSelectors = Array.isArray(result.evidence?.foundSelectors)
+          ? (result.evidence.foundSelectors as Array<{ validKey?: boolean }>)
+          : [];
+        const hasEmptyKey =
+          foundSelectors.length > 0 &&
+          foundSelectors.every((s) => s.validKey === false);
+
+        if (hasEmptyKey) {
+          return {
+            ...result,
+            logicalStatus: 'PASS',
+            severity: 'LOW',
+            recommendationCode: null,
+            explanation:
+              'Empty DKIM key (p=) is valid for an intentional no-email domain (Null MX + SPF -all + DMARC p=reject).',
+            evidence: {
+              ...result.evidence,
+              intentionalNoEmailDomain: true,
+            },
+          };
+        }
+      }
+
+      return result;
+    });
+  }
+
+  private async isDomainNxdomain(domain: string): Promise<boolean> {
+    if (!this.dnsResolver) {
+      return false;
+    }
+
+    try {
+      await this.dnsResolver.resolveNs(domain);
+      return false;
+    } catch (error) {
+      if (!(error instanceof DnsLookupError) || error.code !== 'NXDOMAIN') {
+        return false;
+      }
+    }
+
+    try {
+      await this.dnsResolver.resolveA(domain);
+      return false;
+    } catch (error) {
+      return error instanceof DnsLookupError && error.code === 'NXDOMAIN';
+    }
+  }
+
+  private buildNxdomainResults(domain: string): CheckerResult[] {
+    const observedAt = new Date();
+    return this.checkers.map((checker) => ({
+      checkType: checker.checkType,
+      category:
+        checker.checkType === 'MX' ||
+        checker.checkType === 'BLOCKLISTS' ||
+        checker.checkType === 'MTA_STS' ||
+        checker.checkType === 'TLS_RPT'
+          ? 'DELIVERY'
+          : 'SECURITY',
+      logicalStatus: 'NOT_ASSESSED',
+      severity: 'LOW',
+      observedValue: null,
+      expectedCondition: 'Domain exists in public DNS',
+      evidence: { domain, nxdomain: true },
+      source: 'dns-nxdomain',
+      observedAt,
+      explanation: `Domain ${domain} does not exist in public DNS (NXDOMAIN).`,
+      recommendationCode: null,
+      errorReason: 'Domain does not exist (NXDOMAIN)',
+      checkerVersion: DOMAIN_CHECKER_VERSION,
+      dnsRecords: [],
+    }));
   }
 
   private async runCheckerSafely(

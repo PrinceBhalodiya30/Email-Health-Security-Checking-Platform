@@ -1292,8 +1292,6 @@ enum test_email_status {
 
 enum user_role {
   USER
-  PARTNER
-  SUPPORT
   ADMIN
 }
 

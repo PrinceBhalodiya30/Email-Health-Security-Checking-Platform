@@ -57,7 +57,12 @@ function LoginContent() {
 
   useEffect(() => {
     if (authQuery.data && !tokenParam) {
-      router.replace('/dashboard');
+      const hasPending = Boolean(getPendingInvite() || getPendingClaimScan());
+      const target =
+        !hasPending && authQuery.data.platformRole === 'ADMIN'
+          ? '/admin'
+          : '/dashboard';
+      router.replace(target);
     }
   }, [authQuery.data, tokenParam, router]);
 
@@ -86,16 +91,21 @@ function LoginContent() {
       body: JSON.stringify({ token: tokenParam }),
     })
       .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as {
+          message?: string;
+          user?: { platformRole?: string };
+        };
         if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as {
-            message?: string;
-          };
           throw new Error(body.message || 'Invalid or expired magic link.');
         }
         if (!cancelled) {
           await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
-          await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
-      router.push('/dashboard');
+          const hasPending = Boolean(getPendingInvite() || getPendingClaimScan());
+          const target =
+            !hasPending && body.user?.platformRole === 'ADMIN'
+              ? '/admin'
+              : '/dashboard';
+          router.push(target);
         }
       })
       .catch((err: unknown) => {
@@ -166,13 +176,19 @@ function LoginContent() {
 
       const body = (await res.json().catch(() => ({}))) as {
         message?: string;
+        user?: { platformRole?: string };
       };
       if (!res.ok) {
         throw new Error(body.message || 'Invalid or expired verification code.');
       }
 
       await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
-      router.push('/dashboard');
+      const hasPending = Boolean(getPendingInvite() || getPendingClaimScan());
+      const target =
+        !hasPending && body.user?.platformRole === 'ADMIN'
+          ? '/admin'
+          : '/dashboard';
+      router.push(target);
     } catch (err: unknown) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Verification failed.',

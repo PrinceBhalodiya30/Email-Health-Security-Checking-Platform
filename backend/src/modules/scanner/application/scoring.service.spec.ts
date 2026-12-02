@@ -157,4 +157,75 @@ describe('ScoringService', () => {
     expect(report.limitations).toHaveLength(0);
     expect(report.assessmentCoveragePercent).toBe(75);
   });
+
+  it('counts SPF, DKIM, and DMARC toward both Delivery and Security without double-counting total', () => {
+    const report = service.calculate(
+      [
+        makeResult('MX', 'PASS'), // Delivery only: 30/30
+        makeResult('SPF', 'FAIL'), // Both: 0/25
+        makeResult('DKIM', 'PASS'), // Both: 20/20
+        makeResult('DMARC', 'PASS'), // Both: 30/30
+      ],
+      'v1.0.0',
+    );
+
+    // Delivery: (30 + 0 + 20 + 30) / (30 + 25 + 20 + 30) = 80 / 105 = 76
+    expect(report.scoreDelivery).toBe(76);
+    // Security: (0 + 20 + 30) / (25 + 20 + 30) = 50 / 75 = 67
+    expect(report.scoreSecurity).toBe(67);
+    // Total: (30 + 0 + 20 + 30) / (30 + 25 + 20 + 30) = 80 / 105 = 76
+    expect(report.scoreTotal).toBe(76);
+  });
+
+  it('keeps scan COMPLETE when only DKIM or DOMAIN_EXPIRY could not be assessed', () => {
+    const report = service.calculate(
+      [
+        makeResult('MX', 'PASS'),
+        makeResult('SPF', 'PASS'),
+        makeResult('DMARC', 'PASS'),
+        makeResult('DKIM', 'NOT_ASSESSED'),
+        makeResult('DOMAIN_EXPIRY', 'ERROR'),
+        makeResult('CAA', 'PASS'),
+        makeResult('DNSSEC', 'PASS'),
+        makeResult('MTA_STS', 'PASS'),
+        makeResult('TLS_RPT', 'PASS'),
+        makeResult('BLOCKLISTS', 'PASS'),
+        makeResult('FORGOTTEN_SERVICES', 'PASS'),
+        makeResult('LOOKALIKE_DOMAINS', 'PASS'),
+      ],
+      'v1.0.0',
+    );
+
+    expect(report.finalScanStatus).toBe('COMPLETE');
+    expect(report.scoreTotal).toBe(100);
+    expect(report.grade).toBe('A');
+  });
+
+  it('keeps no-MX and Null MX scans COMPLETE and marks scoreDelivery null', () => {
+    const nullMxResult: CheckerResult = {
+      ...makeResult('MX', 'PASS'),
+      evidence: { nullMx: true },
+    };
+    const report = service.calculate(
+      [
+        nullMxResult,
+        makeResult('SPF', 'PASS'),
+        makeResult('DMARC', 'PASS'),
+        makeResult('DKIM', 'PASS'),
+        makeResult('MTA_STS', 'NOT_ASSESSED'),
+        makeResult('TLS_RPT', 'NOT_ASSESSED'),
+        makeResult('BLOCKLISTS', 'NOT_ASSESSED'),
+        makeResult('CAA', 'PASS'),
+        makeResult('DNSSEC', 'PASS'),
+        makeResult('DOMAIN_EXPIRY', 'PASS'),
+        makeResult('FORGOTTEN_SERVICES', 'PASS'),
+        makeResult('LOOKALIKE_DOMAINS', 'PASS'),
+      ],
+      'v1.0.0',
+    );
+
+    expect(report.finalScanStatus).toBe('COMPLETE');
+    expect(report.scoreDelivery).toBeNull();
+    expect(report.scoreTotal).toBe(100);
+  });
 });

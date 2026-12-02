@@ -195,8 +195,8 @@ describe('Scanner Checkers', () => {
         resolveTxt: jest.fn((name: string) =>
           name.startsWith('google.')
             ? Promise.resolve([
-                ['v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC'],
-              ])
+              ['v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC'],
+            ])
             : Promise.reject(new DnsLookupError('NXDOMAIN', 'none')),
         ),
       }),
@@ -238,8 +238,20 @@ describe('Scanner Checkers', () => {
   });
 
   it('MtaStsChecker classifies missing TXT, valid policy, NXDOMAIN, HTTP 403/500/404, timeouts, and invalid syntax/MX', async () => {
-    const missingTxt = await new MtaStsChecker(
+    const noMx = await new MtaStsChecker(
       makeDns(),
+      {} as SafeHttpClientService,
+    ).execute(ctx);
+    expect(noMx.logicalStatus).toBe('NOT_ASSESSED');
+
+    const withMx = {
+      resolveMx: jest
+        .fn()
+        .mockResolvedValue([{ exchange: 'mx.example.com', priority: 10 }]),
+    };
+
+    const missingTxt = await new MtaStsChecker(
+      makeDns(withMx),
       {} as SafeHttpClientService,
     ).execute(ctx);
     expect(missingTxt.logicalStatus).toBe('WARNING');
@@ -247,6 +259,7 @@ describe('Scanner Checkers', () => {
 
     const dnsTimeout = await new MtaStsChecker(
       makeDns({
+        ...withMx,
         resolveTxt: jest
           .fn()
           .mockRejectedValue(new DnsLookupError('TIMEOUT', 'DNS timed out')),
@@ -256,6 +269,7 @@ describe('Scanner Checkers', () => {
     expect(dnsTimeout.logicalStatus).toBe('ERROR');
 
     const dns = makeDns({
+      ...withMx,
       resolveTxt: jest.fn().mockResolvedValue([['v=STSv1; id=20260101']]),
     });
     const httpOk = {
@@ -347,8 +361,14 @@ describe('Scanner Checkers', () => {
   });
 
   it('TlsRptChecker and CaaChecker validate syntax and records', async () => {
+    const tlsNoMx = await new TlsRptChecker(makeDns()).execute(ctx);
+    expect(tlsNoMx.logicalStatus).toBe('NOT_ASSESSED');
+
     const tlsPass = await new TlsRptChecker(
       makeDns({
+        resolveMx: jest
+          .fn()
+          .mockResolvedValue([{ exchange: 'mx.example.com', priority: 10 }]),
         resolveTxt: jest
           .fn()
           .mockResolvedValue([['v=TLSRPTv1; rua=mailto:tls@example.com']]),
@@ -358,6 +378,9 @@ describe('Scanner Checkers', () => {
 
     const tlsFail = await new TlsRptChecker(
       makeDns({
+        resolveMx: jest
+          .fn()
+          .mockResolvedValue([{ exchange: 'mx.example.com', priority: 10 }]),
         resolveTxt: jest.fn().mockResolvedValue([['v=TLSRPTv1; rua=invalid']]),
       }),
     ).execute(ctx);
@@ -527,7 +550,9 @@ describe('Scanner Checkers', () => {
       }),
     ).execute(ctx);
     expect(tldVariants.logicalStatus).toBe('INFO');
-    expect(tldVariants.explanation).toContain('unconfirmed');
+    expect(tldVariants.explanation).toBe(
+      'We found similar domains. Check you own them.',
+    );
     expect(
       (
         tldVariants.evidence.activeSignals as Array<{
@@ -603,5 +628,216 @@ describe('Scanner Checkers', () => {
     ).execute(ctx);
     expect(dangling.logicalStatus).toBe('WARNING');
     expect(dangling.severity).toBe('HIGH');
+  });
+
+  it('SpfChecker follows redirect= and judges the final record all qualifier', async () => {
+    const redirectedPass = await new SpfChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) =>
+          name === 'example.com'
+            ? Promise.resolve([['v=spf1 redirect=target.example.com']])
+            : Promise.resolve([['v=spf1 ip4:192.0.2.1 -all']]),
+        ),
+      }),
+    ).execute(ctx);
+
+    expect(redirectedPass.logicalStatus).toBe('PASS');
+    expect(redirectedPass.evidence.allQualifier).toBe('-');
+  });
+
+  it('BlocklistsChecker returns NOT_ASSESSED when no MX records exist', async () => {
+    const noMx = await new BlocklistsChecker(
+      makeDns({
+        resolveMx: jest
+          .fn()
+          .mockRejectedValue(new DnsLookupError('NODATA', 'no mx')),
+        resolveA: jest.fn().mockResolvedValue(['93.184.216.34']),
+      }),
+      {
+        checkDomain: jest.fn(),
+      },
+    ).execute(ctx);
+
+    expect(noMx.logicalStatus).toBe('NOT_ASSESSED');
+    expect(noMx.errorReason).toContain('No MX records');
+  });
+
+  it('DkimChecker derives platform selectors from SPF includes', async () => {
+    const klaviyoDkim = await new DkimChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) => {
+          if (name === 'example.com') {
+            return Promise.resolve([
+              ['v=spf1 include:send.klaviyomail.com -all'],
+            ]);
+          }
+          if (name === 'kl._domainkey.example.com') {
+            return Promise.resolve([
+              ['v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC'],
+            ]);
+          }
+          return Promise.reject(new DnsLookupError('NXDOMAIN', 'none'));
+        }),
+      }),
+      {
+        get: jest.fn(
+          () =>
+            'default,google,selector1,selector2,k1,s1,s2,dkim,mail,zoho,s3,s4,s5,s6,s7,s8,s9,s10,s11,s12',
+        ),
+      } as never,
+    ).execute(ctx);
+
+    expect(klaviyoDkim.logicalStatus).toBe('PASS');
+    expect(klaviyoDkim.observedValue).toContain('kl');
+    expect(klaviyoDkim.evidence.spfDerivedSelectors).toContain('kl');
+  });
+
+  it('DkimChecker derives selectors recursively from nested SPF includes and redirect=, maps platforms, and notes truncation at 20', async () => {
+    const nestedDkim = await new DkimChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) => {
+          if (name === 'example.com') {
+            return Promise.resolve([
+              ['v=spf1 redirect=_spf-root.example.com'],
+            ]);
+          }
+          if (name === '_spf-root.example.com') {
+            return Promise.resolve([
+              [
+                'v=spf1 include:shops.shopify.com include:send.klaviyomail.com include:sendgrid.net include:servers.mcsv.net include:spf.protection.outlook.com include:_spf.google.com -all',
+              ],
+            ]);
+          }
+          if (name === 'selector1._domainkey.example.com') {
+            return Promise.resolve([
+              ['v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC'],
+            ]);
+          }
+          return Promise.reject(new DnsLookupError('NXDOMAIN', 'none'));
+        }),
+      }),
+      {
+        get: jest.fn(
+          () =>
+            'default,google,selector1,selector2,k1,s1,s2,dkim,mail,zoho,s3,s4,s5,s6,s7,s8,s9,s10,s11,s12',
+        ),
+      } as never,
+    ).execute(ctx);
+
+    expect(nestedDkim.logicalStatus).toBe('PASS');
+    expect(nestedDkim.evidence.checkedSelectors).toHaveLength(20);
+    expect(nestedDkim.evidence.selectorsTruncated).toBe(true);
+    expect(nestedDkim.explanation).toContain('truncated to 20');
+    expect(nestedDkim.evidence.evaluatedIncludes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          domain: '_spf-root.example.com',
+          platform: null,
+        }),
+        expect.objectContaining({
+          domain: 'shops.shopify.com',
+          platform: 'Shopify',
+        }),
+        expect.objectContaining({
+          domain: 'spf.protection.outlook.com',
+          platform: 'Microsoft 365',
+        }),
+      ]),
+    );
+  });
+
+  it('BlocklistsChecker does not reduce score on partial provider outage and ConfigurableBlocklistProvider never treats 127.255.255.x as LISTED', async () => {
+    const partialOutage = await new BlocklistsChecker(
+      makeDns({
+        resolveMx: jest
+          .fn()
+          .mockResolvedValue([{ exchange: 'mail.example.com', priority: 10 }]),
+        resolveA: jest.fn().mockResolvedValue(['93.184.216.34']),
+      }),
+      {
+        checkDomain: jest.fn().mockResolvedValue({
+          configuredProviders: ['bl.spamcop.net', 'zen.spamhaus.org'],
+          observedAt: new Date(),
+          limitationNote: 'Checked 2 providers',
+          results: [
+            {
+              provider: 'zen.spamhaus.org',
+              target: '93.184.216.34',
+              status: 'NOT_LISTED',
+              observedAt: new Date(),
+              detail: null,
+            },
+            {
+              provider: 'bl.spamcop.net',
+              target: '93.184.216.34',
+              status: 'UNAVAILABLE',
+              observedAt: new Date(),
+              detail: 'ESERVFAIL',
+            },
+          ],
+        }),
+      },
+    ).execute(ctx);
+
+    expect(partialOutage.logicalStatus).toBe('PASS');
+    expect(partialOutage.explanation).toContain('score was not reduced');
+
+    const { ConfigurableBlocklistProvider } = await import(
+      '../providers/configurable-blocklist.provider'
+    );
+    const provider = new ConfigurableBlocklistProvider(
+      {
+        get: jest.fn((key: string, fallback: unknown) =>
+          key === 'BLOCKLIST_PROVIDERS' ? 'zen.spamhaus.org' : fallback,
+        ),
+      } as never,
+      makeDns({
+        resolveA: jest.fn().mockResolvedValue(['127.255.255.254']),
+      }),
+      {
+        blocklist_cache: {
+          findUnique: jest.fn().mockResolvedValue(null),
+          upsert: jest.fn(),
+        },
+      } as never,
+    );
+    const spamhaus = await provider.checkDomain('example.com', ['93.184.216.34']);
+    expect(spamhaus.results[0].status).toBe('UNAVAILABLE');
+    expect(spamhaus.results[0].status).not.toBe('LISTED');
+  });
+
+  it('DomainExpiryChecker prints the real RDAP error reason in explanation', async () => {
+    const res = await new DomainExpiryChecker({
+      lookupDomain: jest.fn().mockResolvedValue({
+        status: 'ERROR',
+        source: 'https://rdap.nominet.uk/uk/domain/next.co.uk',
+        observedAt: new Date(),
+        expiresAt: null,
+        registrar: null,
+        domainStatus: [],
+        reason: 'Request timed out after 5000ms',
+      }),
+    }).execute(ctx);
+
+    expect(res.logicalStatus).toBe('ERROR');
+    expect(res.explanation).toContain('Request timed out after 5000ms');
+  });
+
+  it('LookalikeDomainsChecker uses quiet note without potential impersonation count', async () => {
+    const res = await new LookalikeDomainsChecker(
+      makeDns({
+        resolveNs: jest.fn().mockResolvedValue(['ns1.other.com']),
+        resolveMx: jest
+          .fn()
+          .mockResolvedValue([{ exchange: 'mail.other.com', priority: 10 }]),
+        resolveA: jest.fn().mockResolvedValue(['203.0.113.10']),
+      }),
+    ).execute(ctx);
+
+    expect(res.logicalStatus).toBe('INFO');
+    expect(res.explanation).toBe(
+      'We found similar domains. Check you own them.',
+    );
+    expect(res.explanation).not.toContain('potential impersonation');
   });
 });

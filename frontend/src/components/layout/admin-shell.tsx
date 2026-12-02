@@ -1,0 +1,193 @@
+'use client';
+
+import {
+  Activity,
+  ArrowRight,
+  Building2,
+  Cpu,
+  Loader2,
+  LogOut,
+  Radar,
+  ShieldCheck,
+  ShieldEllipsis,
+  Users,
+} from 'lucide-react';
+import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { ReactNode, Suspense, useEffect } from 'react';
+import { Button } from '@/components/ui/button';
+import {
+  AuthUser,
+  useAuthSession,
+  useLogoutMutation,
+} from '@/features/auth/use-auth';
+import { cn } from '@/lib/utils/cn';
+
+function AdminSidebarNav() {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const activeTab = searchParams.get('tab');
+
+  const items = [
+    {
+      href: '/admin',
+      label: 'Platform Overview',
+      icon: Activity,
+      active: pathname === '/admin',
+    },
+    {
+      href: '/admin#users-table',
+      label: 'Users & Roles',
+      icon: Users,
+      active: false,
+    },
+    {
+      href: '/admin/organisations',
+      label: 'Organisations',
+      icon: Building2,
+      active: pathname === '/admin/organisations' && activeTab !== 'scans',
+    },
+    {
+      href: '/admin/organisations?tab=scans',
+      label: 'All Domain Scans',
+      icon: Radar,
+      active: pathname === '/admin/organisations' && activeTab === 'scans',
+    },
+    {
+      href: '/admin/audit-logs',
+      label: 'Audit Logs',
+      icon: ShieldEllipsis,
+      active: pathname === '/admin/audit-logs',
+    },
+    {
+      href: '/admin/system',
+      label: 'Queue Health',
+      icon: Cpu,
+      active: pathname === '/admin/system',
+    },
+  ];
+
+  return (
+    <nav aria-label="Platform admin navigation" className="flex flex-col gap-1">
+      {items.map((item) => {
+        const Icon = item.icon;
+        return (
+          <Link
+            key={item.href}
+            href={item.href}
+            aria-current={item.active ? 'page' : undefined}
+            className={cn(
+              'flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] font-semibold transition-colors',
+              item.active
+                ? 'bg-primary-container text-on-primary-container'
+                : 'text-on-surface-subtle hover:bg-surface-subtle hover:text-on-surface',
+            )}
+          >
+            <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{item.label}</span>
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
+
+export function AdminShell({
+  title,
+  children,
+}: Readonly<{
+  title: string;
+  children: (ctx: { user: AuthUser }) => ReactNode;
+}>) {
+  const router = useRouter();
+  const { data: user, isLoading, isError } = useAuthSession();
+  const logout = useLogoutMutation();
+
+  useEffect(() => {
+    if (isLoading) return;
+    if (isError || !user) {
+      router.replace('/login');
+      return;
+    }
+    if (user.platformRole !== 'ADMIN') {
+      router.replace('/dashboard');
+    }
+  }, [isLoading, isError, user, router]);
+
+  const isAdmin = Boolean(user && user.platformRole === 'ADMIN');
+
+  if (isLoading || !isAdmin || !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-surface-subtle">
+        <Loader2 className="h-7 w-7 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col bg-surface-subtle lg:flex-row">
+      {/* Left Sidebar (256px) */}
+      <aside className="flex w-full shrink-0 flex-col justify-between border-b border-outline-subtle bg-surface p-5 lg:min-h-screen lg:w-64 lg:border-b-0 lg:border-r">
+        <div className="flex flex-col gap-6">
+          <div className="flex flex-col gap-2 px-1">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-2.5 text-on-surface hover:opacity-90"
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary">
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <span className="font-display text-[18px] font-bold tracking-tight">
+                DomainPulse
+              </span>
+            </Link>
+            <span className="inline-flex self-start rounded bg-on-surface px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-surface">
+              PLATFORM ADMIN
+            </span>
+          </div>
+
+          <Suspense fallback={<div className="h-40" />}>
+            <AdminSidebarNav />
+          </Suspense>
+        </div>
+
+        <div className="mt-4 border-t border-outline-subtle pt-4">
+          <Link
+            href="/dashboard"
+            className="flex items-center justify-between gap-2 rounded-lg border border-outline bg-surface-subtle px-3 py-2 text-[12px] font-semibold text-on-surface transition-colors hover:bg-surface-muted"
+          >
+            <span>Switch to Customer Workspace</span>
+            <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+          </Link>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-16 items-center justify-between gap-4 border-b border-outline-subtle bg-surface px-4 sm:px-8">
+          <h1 className="font-display text-[18px] font-semibold text-on-surface">
+            {title}
+          </h1>
+          <div className="flex items-center gap-4">
+            <span className="hidden font-mono text-[12px] text-on-surface-subtle sm:inline">
+              {user.email}
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => logout.mutate()}
+              disabled={logout.isPending}
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Sign Out</span>
+            </Button>
+          </div>
+        </header>
+
+        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 p-4 sm:p-8">
+          {children({ user })}
+        </main>
+      </div>
+    </div>
+  );
+}

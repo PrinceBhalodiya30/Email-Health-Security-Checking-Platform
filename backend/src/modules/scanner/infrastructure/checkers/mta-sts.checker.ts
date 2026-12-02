@@ -24,6 +24,37 @@ export class MtaStsChecker implements DomainChecker {
 
   async execute(context: CheckerContext): Promise<CheckerResult> {
     const observedAt = new Date();
+    let hasMx: boolean;
+    try {
+      const mx = await this.dnsResolver.resolveMx(context.domain);
+      hasMx = mx.some((r) => Boolean(r.exchange) && r.exchange !== '.');
+    } catch {
+      hasMx = false;
+    }
+
+    if (!hasMx) {
+      return {
+        checkType: this.checkType,
+        category: 'DELIVERY',
+        logicalStatus: 'NOT_ASSESSED',
+        severity: 'LOW',
+        observedValue: null,
+        expectedCondition: 'Valid _mta-sts TXT record and HTTPS policy file',
+        evidence: {
+          limitation:
+            'No MX records exist for this domain; MTA-STS check not applicable.',
+        },
+        source: 'dns-txt-mta-sts',
+        observedAt,
+        explanation:
+          'No MX records exist for this domain; MTA-STS check skipped.',
+        recommendationCode: null,
+        errorReason: 'No MX records exist for this domain',
+        checkerVersion: DOMAIN_CHECKER_VERSION,
+        dnsRecords: [],
+      };
+    }
+
     const txtName = `_mta-sts.${context.domain}`;
     const policyUrl = `https://mta-sts.${context.domain}/.well-known/mta-sts.txt`;
 

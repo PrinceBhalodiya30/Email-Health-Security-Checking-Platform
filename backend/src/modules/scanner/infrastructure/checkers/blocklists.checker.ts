@@ -24,12 +24,14 @@ export class BlocklistsChecker implements DomainChecker {
 
   async execute(context: CheckerContext): Promise<CheckerResult> {
     const ips: string[] = [];
+    let hasMxRecords = false;
     try {
       const mx = await this.dnsResolver.resolveMx(context.domain);
       const exchanges = mx
         .slice(0, 3)
         .map((r) => r.exchange)
         .filter((ex) => Boolean(ex) && ex !== '.');
+      hasMxRecords = exchanges.length > 0;
       const v4Lists = await Promise.all(
         exchanges.map((ex) =>
           this.dnsResolver.resolveA(ex).catch(() => [] as string[]),
@@ -39,16 +41,31 @@ export class BlocklistsChecker implements DomainChecker {
         ips.push(...v4);
       }
     } catch {
-      // Fallback to apex A record if MX absent
+      // No MX records resolved
     }
 
-    if (ips.length === 0) {
-      try {
-        const apexA = await this.dnsResolver.resolveA(context.domain);
-        ips.push(...apexA);
-      } catch {
-        // No A record
-      }
+    if (!hasMxRecords) {
+      return {
+        checkType: this.checkType,
+        category: 'DELIVERY',
+        logicalStatus: 'NOT_ASSESSED',
+        severity: 'LOW',
+        observedValue: null,
+        expectedCondition: 'Mail-host IPs not listed on configured blocklists',
+        evidence: {
+          checkedIps: [],
+          limitation:
+            'No MX records exist for this domain; mail-host blocklist check not applicable.',
+        },
+        source: 'blocklist-provider',
+        observedAt: new Date(),
+        explanation:
+          'No MX records exist for this domain; mail-host blocklist check skipped.',
+        recommendationCode: null,
+        errorReason: 'No MX records exist for this domain',
+        checkerVersion: DOMAIN_CHECKER_VERSION,
+        dnsRecords: [],
+      };
     }
 
     const uniqueIps = [...new Set(ips)].slice(0, 3);
@@ -140,20 +157,21 @@ export class BlocklistsChecker implements DomainChecker {
     return {
       checkType: this.checkType,
       category: 'DELIVERY',
-      logicalStatus: unavailable.length > 0 ? 'WARNING' : 'PASS',
+      logicalStatus: 'PASS',
       severity: 'LOW',
       observedValue: `not_listed (${notListed.length} check(s))`,
       expectedCondition: 'Not listed on configured blocklists',
       evidence: {
         configuredProviders: lookup.configuredProviders,
         results: lookup.results,
+        unavailableCount: unavailable.length,
         limitation: lookup.limitationNote,
       },
       source: lookup.configuredProviders.join(','),
       observedAt: lookup.observedAt,
       explanation:
         unavailable.length > 0
-          ? `Not listed on ${notListed.length} check(s); ${unavailable.length} provider check(s) were unavailable.`
+          ? `Not listed on ${notListed.length} check(s). Note: ${unavailable.length} provider check(s) were unavailable due to a provider outage; score was not reduced.`
           : `Not listed on ${notListed.length} configured blocklist check(s). ${lookup.limitationNote}`,
       recommendationCode: null,
       errorReason: null,

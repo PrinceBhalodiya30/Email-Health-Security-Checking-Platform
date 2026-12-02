@@ -206,7 +206,9 @@ export class AuthController {
         'APP_PUBLIC_URL',
         'http://localhost:3001',
       );
-      res.redirect(`${appUrl.replace(/\/$/, '')}/dashboard`);
+      const targetPath =
+        result.session.user.role === 'ADMIN' ? '/admin' : '/dashboard';
+      res.redirect(`${appUrl.replace(/\/$/, '')}${targetPath}`);
     } catch (error) {
       if (error instanceof GoogleOAuthNotConfiguredError) {
         throw new ServiceUnavailableException(error.message);

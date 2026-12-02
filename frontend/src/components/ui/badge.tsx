@@ -22,7 +22,7 @@ const STATUS_STYLE: Record<
   PARTIAL: {
     container: 'bg-warn-container text-on-warn-container',
     dot: 'bg-warn',
-    label: 'PARTIAL',
+    label: "Some checks couldn't be completed",
   },
   FAIL: {
     container: 'bg-error-container text-on-error-container',

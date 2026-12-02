@@ -64,8 +64,7 @@ export class DomainExpiryChecker implements DomainChecker {
         evidence: { rdapStatus: rdap.status, error: rdap.reason },
         source: rdap.source,
         observedAt: rdap.observedAt,
-        explanation:
-          'RDAP lookup failed or timed out; domain expiry could not be checked.',
+        explanation: `RDAP lookup failed (${rdap.reason ?? rdap.status}); domain expiry could not be checked.`,
         recommendationCode: null,
         errorReason: rdap.reason,
         checkerVersion: DOMAIN_CHECKER_VERSION,

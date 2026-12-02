@@ -42,9 +42,12 @@ export function PublicNavbar() {
 
         <div className="flex items-center gap-2.5">
           {user ? (
-            <Link href="/dashboard" className="hidden sm:inline-block">
+            <Link
+              href={user.platformRole === 'ADMIN' ? '/admin' : '/dashboard'}
+              className="hidden sm:inline-block"
+            >
               <Button variant="primary" size="sm">
-                Dashboard
+                {user.platformRole === 'ADMIN' ? 'Admin Console' : 'Dashboard'}
               </Button>
             </Link>
           ) : (

@@ -456,4 +456,31 @@ export class OrganisationsService {
 
     return { revoked: true as const };
   }
+
+  async listInvitations(orgId: string) {
+    const rows = await this.prisma.organisation_invitations.findMany({
+      where: {
+        organisation_id: orgId,
+        accepted_at: null,
+        revoked_at: null,
+        expires_at: { gt: new Date() },
+      },
+      orderBy: { created_at: 'desc' },
+      select: {
+        id: true,
+        organisation_id: true,
+        email: true,
+        role: true,
+        expires_at: true,
+      },
+    });
+
+    return rows.map((row) => ({
+      id: row.id,
+      organisationId: row.organisation_id,
+      email: row.email,
+      role: row.role,
+      expiresAt: row.expires_at.toISOString(),
+    }));
+  }
 }

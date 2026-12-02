@@ -8,6 +8,7 @@ import {
   LogOut,
   Radar,
   Settings,
+  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -104,6 +105,20 @@ export function DashboardSidebar() {
                 </Link>
               );
             })}
+            {user?.platformRole === 'ADMIN' && (
+              <Link
+                href="/admin"
+                className={cn(
+                  'flex items-center gap-2.5 rounded-lg px-3 py-2 text-[14px] font-medium transition-colors',
+                  pathname.startsWith('/admin')
+                    ? 'bg-primary-container text-on-primary-container'
+                    : 'text-primary hover:bg-surface-muted',
+                )}
+              >
+                <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Admin Console</span>
+              </Link>
+            )}
           </nav>
         </div>
       </div>

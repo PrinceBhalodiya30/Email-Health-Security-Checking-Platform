@@ -11,6 +11,7 @@ import { QueueModule } from '../infrastructure/queue/queue.module';
 import { RateLimitModule } from '../infrastructure/rate-limit/rate-limit.module';
 import { RedisModule } from '../infrastructure/redis/redis.module';
 import { SecurityModule } from '../infrastructure/security/security.module';
+import { AdminModule } from '../modules/admin/admin.module';
 import { AuthModule } from '../modules/auth/auth.module';
 import { DiagnosticsExampleModule } from '../modules/diagnostics-example/diagnostics-example.module';
 import { DmarcModule } from '../modules/dmarc/dmarc.module';
@@ -38,6 +39,7 @@ import { UsersModule } from '../modules/users/users.module';
     RateLimitModule,
     HealthModule,
     AuthModule,
+    AdminModule,
     UsersModule,
     OrganisationsModule,
     DomainsModule,

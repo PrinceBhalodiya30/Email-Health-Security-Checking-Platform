@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { InvalidMagicLinkError } from '../domain/auth.errors';
@@ -38,7 +39,19 @@ function mapUserRow(row: {
 
 @Injectable()
 export class PrismaAuthRepository implements AuthRepositoryPort {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly configService?: ConfigService,
+  ) {}
+
+  private isAllowlistedAdminEmail(email: string): boolean {
+    const raw = this.configService?.get<string>('ADMIN_EMAILS', '') ?? '';
+    const allowlist = raw
+      .split(',')
+      .map((item) => item.trim().toLowerCase())
+      .filter((item) => item.length > 0);
+    return allowlist.includes(email.trim().toLowerCase());
+  }
 
   async findUserIdByEmail(email: string): Promise<string | null> {
     const user = await this.prisma.users.findFirst({
@@ -111,10 +124,13 @@ export class PrismaAuthRepository implements AuthRepositoryPort {
         where: { email: tokenRow.email, deleted_at: null },
       });
 
+      const shouldBeAdmin = this.isAllowlistedAdminEmail(tokenRow.email);
+
       if (!user) {
         await tx.users.create({
           data: {
             email: tokenRow.email,
+            ...(shouldBeAdmin ? { role: 'ADMIN' } : {}),
             email_verified_at: now,
             last_login_at: now,
           },
@@ -127,6 +143,7 @@ export class PrismaAuthRepository implements AuthRepositoryPort {
         user = await tx.users.update({
           where: { id: user.id },
           data: {
+            ...(shouldBeAdmin ? { role: 'ADMIN' } : {}),
             email_verified_at: user.email_verified_at ?? now,
             last_login_at: now,
           },
@@ -179,12 +196,15 @@ export class PrismaAuthRepository implements AuthRepositoryPort {
         },
       });
 
+      const shouldBeAdmin = this.isAllowlistedAdminEmail(input.email);
+
       if (!user) {
         await tx.users.create({
           data: {
             email: input.email,
             name: input.name,
             google_sub: input.googleSub,
+            ...(shouldBeAdmin ? { role: 'ADMIN' } : {}),
             email_verified_at: now,
             last_login_at: now,
           },
@@ -198,6 +218,7 @@ export class PrismaAuthRepository implements AuthRepositoryPort {
           data: {
             google_sub: user.google_sub ?? input.googleSub,
             name: user.name ?? input.name,
+            ...(shouldBeAdmin ? { role: 'ADMIN' } : {}),
             email_verified_at: user.email_verified_at ?? now,
             last_login_at: now,
           },

@@ -199,7 +199,12 @@ export function ScanProgressTracker({ scanId }: Readonly<{ scanId: string }>) {
               {data?.failureReason ??
                 'The background scanner encountered an error.'}
             </p>
-            <div className="mt-3">
+            <div className="mt-3 flex flex-wrap gap-2.5">
+              <Link href={`/scans/${scanId}/report`}>
+                <Button size="sm" variant="secondary">
+                  View Report Details
+                </Button>
+              </Link>
               <Link href="/">
                 <Button size="sm">Try Another Scan</Button>
               </Link>

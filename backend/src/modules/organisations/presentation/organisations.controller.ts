@@ -171,6 +171,21 @@ export class OrganisationsController {
     return this.organisationsService.removeMember(orgId, memberId, ctx.userId);
   }
 
+  @Get(':orgId/invitations')
+  @UseGuards(OrgMemberGuard)
+  @RequireOrgRole('OWNER', 'ADMIN')
+  @ApiOperation({ summary: 'List pending invitations for an organisation' })
+  async listInvitations(
+    @Param('orgId') orgId: string,
+  ): Promise<InvitationViewDto[]> {
+    const items = await this.organisationsService.listInvitations(orgId);
+    return items.map((item) =>
+      plainToInstance(InvitationViewDto, item, {
+        excludeExtraneousValues: true,
+      }),
+    );
+  }
+
   @Post(':orgId/invitations')
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(OrgMemberGuard)
