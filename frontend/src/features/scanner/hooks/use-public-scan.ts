@@ -31,8 +31,11 @@ export function usePublicScanStatusQuery(
     enabled: Boolean(scanId && scanToken),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      if (status === 'QUEUED' || status === 'RUNNING') {
-        return 2_000;
+      if (status === 'RUNNING') {
+        return 500;
+      }
+      if (status === 'QUEUED') {
+        return 1_000;
       }
       return false;
     },

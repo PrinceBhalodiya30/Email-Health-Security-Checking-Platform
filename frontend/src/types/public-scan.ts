@@ -19,6 +19,8 @@ export interface PublicScanStatusResponse {
   domain: string;
   status: PublicScanStatus;
   progressPercent: number;
+  completedChecks?: string[];
+  totalChecksCount?: number;
   requestedAt: string;
   startedAt: string | null;
   completedAt: string | null;

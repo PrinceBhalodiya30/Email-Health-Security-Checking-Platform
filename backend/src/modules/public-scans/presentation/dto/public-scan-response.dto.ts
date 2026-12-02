@@ -9,6 +9,7 @@ import {
   PublicScanScoresView,
   PublicScanStatus,
   PublicScanStatusView,
+  TOTAL_DIAGNOSTIC_CHECKS,
 } from '../../domain/public-scan.entity';
 
 export class PublicScanScoresResponseDto implements PublicScanScoresView {
@@ -120,6 +121,12 @@ export class PublicScanStatusResponseDto implements PublicScanStatusView {
   progressPercent!: number;
 
   @Expose()
+  completedChecks!: string[];
+
+  @Expose()
+  totalChecksCount!: number;
+
+  @Expose()
   requestedAt!: string;
 
   @Expose()
@@ -134,14 +141,23 @@ export class PublicScanStatusResponseDto implements PublicScanStatusView {
   @Expose()
   failureReason!: string | null;
 
-  static fromDomain(scan: PublicScanRecord): PublicScanStatusResponseDto {
+  static fromDomain(
+    scan: PublicScanRecord,
+    completedChecks: string[] = [],
+  ): PublicScanStatusResponseDto {
     return plainToInstance(
       PublicScanStatusResponseDto,
       {
         scanId: scan.id,
         domain: scan.normalizedDomain,
         status: scan.status,
-        progressPercent: computeScanProgressPercent(scan.status),
+        progressPercent: computeScanProgressPercent(
+          scan.status,
+          completedChecks.length,
+          TOTAL_DIAGNOSTIC_CHECKS,
+        ),
+        completedChecks,
+        totalChecksCount: TOTAL_DIAGNOSTIC_CHECKS,
         requestedAt: scan.createdAt.toISOString(),
         startedAt: scan.startedAt ? scan.startedAt.toISOString() : null,
         completedAt: scan.completedAt ? scan.completedAt.toISOString() : null,

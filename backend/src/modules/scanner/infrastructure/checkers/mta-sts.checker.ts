@@ -28,7 +28,27 @@ export class MtaStsChecker implements DomainChecker {
     try {
       const mx = await this.dnsResolver.resolveMx(context.domain);
       hasMx = mx.some((r) => Boolean(r.exchange) && r.exchange !== '.');
-    } catch {
+    } catch (error) {
+      if (!isDnsNotFoundError(error)) {
+        const reason = getDnsErrorMessage(error);
+        return {
+          checkType: this.checkType,
+          category: 'DELIVERY',
+          logicalStatus: 'ERROR',
+          severity: 'LOW',
+          observedValue: null,
+          expectedCondition: 'Valid _mta-sts TXT record and HTTPS policy file',
+          evidence: { error: reason },
+          source: 'dns-txt-mta-sts',
+          observedAt,
+          explanation:
+            'MTA-STS check failed because MX DNS lookup failed due to a resolver error or timeout.',
+          recommendationCode: null,
+          errorReason: reason,
+          checkerVersion: DOMAIN_CHECKER_VERSION,
+          dnsRecords: [],
+        };
+      }
       hasMx = false;
     }
 

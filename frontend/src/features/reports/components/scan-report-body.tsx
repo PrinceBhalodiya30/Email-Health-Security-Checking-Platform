@@ -20,6 +20,16 @@ const EXTRA_PROTECTION_CHECK_TYPES = new Set([
   'TLS_RPT',
 ]);
 
+const MAIN_FIX_CHECK_TYPES = new Set([
+  'SPF',
+  'DKIM',
+  'DMARC',
+  'MX',
+  'DOMAIN_EXPIRY',
+  'BLOCKLISTS',
+  'FORGOTTEN_SERVICES',
+]);
+
 function gradeColor(grade: string | null): string {
   switch (grade) {
     case 'A':
@@ -49,10 +59,61 @@ function formatCheckScore(
   return '—';
 }
 
-function CheckRow({ check }: Readonly<{ check: PublicScanCheck }>) {
-  const [expanded, setExpanded] = useState(
-    check.status === 'FAIL' || check.status === 'WARN',
+function severityLabel(severity: string): string {
+  switch (severity.toUpperCase()) {
+    case 'CRITICAL':
+      return 'Critical';
+    case 'HIGH':
+      return 'High';
+    case 'MEDIUM':
+      return 'Medium';
+    default:
+      return 'Low';
+  }
+}
+
+function RecommendationSeverityBadge({
+  severity,
+  subtle = false,
+}: Readonly<{
+  severity: string;
+  subtle?: boolean;
+}>) {
+  const normalized = severity.toUpperCase();
+  const label = severityLabel(normalized);
+
+  if (subtle) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-[0.3px] whitespace-nowrap text-on-surface-muted">
+        <span className="h-1.5 w-1.5 rounded-full bg-on-surface-muted" aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  let container = 'bg-surface-muted text-on-surface-muted';
+  let dot = 'bg-on-surface-muted';
+  if (normalized === 'CRITICAL' || normalized === 'HIGH') {
+    container = 'bg-error-container text-on-error-container';
+    dot = 'bg-error';
+  } else if (normalized === 'MEDIUM') {
+    container = 'bg-warn-container text-on-warn-container';
+    dot = 'bg-warn';
+  }
+
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-[0.3px] whitespace-nowrap ${container}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${dot}`} aria-hidden="true" />
+      <span>{label}</span>
+    </span>
   );
+}
+
+function CheckRow({ check }: Readonly<{ check: PublicScanCheck }>) {
+  const [expanded, setExpanded] = useState(false);
+  const [showTechnical, setShowTechnical] = useState(false);
   const scoreDisplay = formatCheckScore(check.score, check.maxScore);
   const meta = CHECK_METADATA_BY_TYPE[check.checkType];
 
@@ -72,8 +133,11 @@ function CheckRow({ check }: Readonly<{ check: PublicScanCheck }>) {
             {check.category}
           </span>
           <StatusBadge status={check.status} />
-          <span className="truncate text-[14px] text-on-surface-subtle">
-            {check.summary ?? 'No summary available.'}
+          <span className="break-words text-[14px] text-on-surface-subtle">
+            {check.checkType === 'DKIM' &&
+            (check.status === 'SKIPPED' || check.status === 'NOT_ASSESSED')
+              ? "DKIM couldn't be checked: we don't know your selector"
+              : (check.summary ?? 'No summary available.')}
           </span>
         </div>
 
@@ -107,12 +171,28 @@ function CheckRow({ check }: Readonly<{ check: PublicScanCheck }>) {
           {check.evidenceSummary &&
             Object.keys(check.evidenceSummary).length > 0 && (
               <div>
-                <p className="mb-1.5 text-[12px] font-semibold uppercase tracking-wide text-on-surface-muted">
-                  Observed DNS Evidence
-                </p>
-                <pre className="max-h-72 overflow-x-auto rounded-lg border border-outline-subtle bg-surface p-3 font-mono text-[12px] text-on-surface">
-                  {JSON.stringify(check.evidenceSummary, null, 2)}
-                </pre>
+                <button
+                  type="button"
+                  onClick={() => setShowTechnical((prev) => !prev)}
+                  aria-expanded={showTechnical}
+                  className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg border border-outline-subtle bg-surface px-3 py-2 text-[12px] font-semibold text-on-surface transition-colors hover:bg-surface-muted"
+                >
+                  <span>
+                    {showTechnical
+                      ? 'Hide technical details'
+                      : 'Technical details'}
+                  </span>
+                  {showTechnical ? (
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+                {showTechnical && (
+                  <pre className="mt-2 max-h-72 overflow-x-auto rounded-lg border border-outline-subtle bg-surface p-3 font-mono text-[12px] text-on-surface">
+                    {JSON.stringify(check.evidenceSummary, null, 2)}
+                  </pre>
+                )}
               </div>
             )}
 
@@ -147,18 +227,37 @@ export function ScanReportBody({
     EXTRA_PROTECTION_CHECK_TYPES.has(check.checkType),
   );
   const mxCheck = report.checks.find((check) => check.checkType === 'MX');
-  const isNoOrNullMx =
-    mxCheck !== undefined &&
-    (mxCheck.status === 'FAIL' || mxCheck.evidenceSummary?.nullMx === true);
+  const isIntentionalNoEmailDomain =
+    mxCheck?.evidenceSummary?.intentionalNoEmailDomain === true;
+  const deliveryFallback = isIntentionalNoEmailDomain
+    ? 'Not applicable'
+    : 'Unavailable';
+  const isNxdomain = report.checks.some(
+    (check) => check.evidenceSummary?.nxdomain === true,
+  );
+  const failedMessage = isNxdomain
+    ? "This domain doesn't exist"
+    : "We couldn't reach DNS, please try again";
+  const dkimUnassessed = report.checks.some(
+    (check) =>
+      check.checkType === 'DKIM' &&
+      (check.status === 'SKIPPED' || check.status === 'NOT_ASSESSED'),
+  );
+  const mainRecommendations = report.recommendations.filter((rec) =>
+    MAIN_FIX_CHECK_TYPES.has(rec.affectedCheck),
+  );
+  const optionalExtraRecommendations = report.recommendations.filter((rec) =>
+    EXTRA_PROTECTION_CHECK_TYPES.has(rec.affectedCheck),
+  );
 
   return (
     <div className="space-y-8">
       {/* Top Header Bar */}
       <Card variant="elevated">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-3">
-              <h1 className="font-mono text-[26px] font-bold text-on-surface">
+              <h1 className="min-w-0 break-all font-mono text-[26px] font-bold text-on-surface">
                 {report.domain}
               </h1>
               <StatusBadge status={report.status} />
@@ -177,6 +276,29 @@ export function ScanReportBody({
           )}
         </div>
       </Card>
+
+      {/* Failed Scan Banner */}
+      {report.status === 'FAILED' && (
+        <section
+          aria-label="Scan failed notice"
+          className="rounded-xl border border-error/30 bg-error-container p-5 text-on-error-container"
+        >
+          <div className="flex items-start gap-3">
+            <AlertCircle
+              className="mt-0.5 h-5 w-5 shrink-0"
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="text-[16px] font-semibold">{failedMessage}</h2>
+              <p className="mt-1 text-[13px]">
+                {isNxdomain
+                  ? 'No public DNS records exist for this domain, so scoring was skipped.'
+                  : 'DNS lookups failed or timed out across checks. Please retry in a moment.'}
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Score Overview Cards */}
       <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
@@ -213,9 +335,7 @@ export function ScanReportBody({
           <p className="mt-3 text-[32px] font-bold text-on-surface">
             {report.scores.delivery !== null
               ? `${report.scores.delivery}/100`
-              : isNoOrNullMx
-                ? 'Not applicable'
-                : 'Unavailable'}
+              : deliveryFallback}
           </p>
           <p className="mt-1 text-[13px] text-on-surface-subtle">
             MX, SPF, DKIM, DMARC, Blocklists &amp; transport
@@ -238,7 +358,10 @@ export function ScanReportBody({
       </div>
 
       {/* Completeness / Limitations Banner */}
-      {(report.status === 'PARTIAL' || limitations.length > 0) && (
+      {(report.status === 'PARTIAL' ||
+        limitations.length > 0 ||
+        dkimUnassessed) &&
+        report.status !== 'FAILED' && (
         <section
           aria-label="Scan completeness and limitations"
           className="rounded-xl border border-warn/30 bg-warn-container p-5 text-on-warn-container"
@@ -258,6 +381,12 @@ export function ScanReportBody({
                 Checks marked NOT ASSESSED or ERROR were not penalized in your
                 score.
               </p>
+              {dkimUnassessed && (
+                <p className="mt-1.5 text-[13px] font-medium">
+                  DKIM couldn&apos;t be checked: we don&apos;t know your
+                  selector
+                </p>
+              )}
               {limitations.length > 0 && (
                 <ul className="mt-2 list-disc space-y-1 pl-5 text-[13px]">
                   {limitations.map((item) => (
@@ -329,9 +458,9 @@ export function ScanReportBody({
           </span>
         </div>
 
-        {report.recommendations.length > 0 ? (
+        {mainRecommendations.length > 0 ? (
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            {report.recommendations.map((rec) => (
+            {mainRecommendations.map((rec) => (
               <Card key={`${rec.affectedCheck}-${rec.title}`}>
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -342,13 +471,7 @@ export function ScanReportBody({
                       {rec.title}
                     </h3>
                   </div>
-                  <StatusBadge
-                    status={
-                      rec.severity === 'CRITICAL' || rec.severity === 'HIGH'
-                        ? 'FAIL'
-                        : 'WARN'
-                    }
-                  />
+                  <RecommendationSeverityBadge severity={rec.severity} />
                 </div>
 
                 <p className="mt-3 text-[14px] text-on-surface-subtle">
@@ -378,12 +501,55 @@ export function ScanReportBody({
         ) : (
           <Card>
             <p className="text-[14px] text-on-surface-subtle">
-              No remediation recommendations were triggered from assessed
-              warnings or failures.
+              No core email or domain fixes were triggered from assessed warnings
+              or failures.
             </p>
           </Card>
         )}
       </section>
+
+      {/* Optional extras */}
+      {optionalExtraRecommendations.length > 0 && (
+        <section aria-labelledby="optional-extras-heading">
+          <div className="mb-3 flex items-center justify-between">
+            <h2
+              id="optional-extras-heading"
+              className="text-[22px] font-semibold"
+            >
+              Optional extras
+            </h2>
+            <span className="text-[13px] text-on-surface-muted">
+              Advanced hardening suggestions (MTA-STS, TLS-RPT, CAA, DNSSEC)
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            {optionalExtraRecommendations.map((rec) => (
+              <Card key={`${rec.affectedCheck}-${rec.title}`}>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span className="font-mono text-[12px] font-semibold text-primary">
+                      {rec.affectedCheck}
+                    </span>
+                    <h3 className="mt-0.5 text-[17px] font-semibold text-on-surface">
+                      {rec.title}
+                    </h3>
+                  </div>
+                  <RecommendationSeverityBadge severity={rec.severity} subtle />
+                </div>
+                <p className="mt-3 text-[14px] text-on-surface-subtle">
+                  {rec.reason}
+                </p>
+                <div className="mt-3 rounded-lg bg-surface-subtle p-3 text-[13px] text-on-surface">
+                  <p className="font-semibold">Suggested Action</p>
+                  <p className="mt-1 text-on-surface-subtle">
+                    {rec.suggestedAction}
+                  </p>
+                </div>
+              </Card>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

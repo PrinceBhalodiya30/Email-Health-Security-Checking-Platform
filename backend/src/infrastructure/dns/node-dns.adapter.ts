@@ -13,6 +13,8 @@ import {
 
 const DEFAULT_DNS_TIMEOUT_MS = 5_000;
 const DEFAULT_DOH_FALLBACK_URL = 'https://cloudflare-dns.com/dns-query';
+const DEFAULT_TRANSIENT_RETRIES = 2;
+const DEFAULT_RETRY_DELAY_MS = 150;
 
 interface DohTxtResponse {
   Status?: number;
@@ -24,6 +26,7 @@ export class NodeDnsAdapter implements DnsResolver {
   private readonly defaultTimeoutMs: number;
   private readonly fallbackServers: string[];
   private readonly dohFallbackUrl: string;
+  private readonly retryDelayMs: number;
 
   constructor(@Optional() configService?: ConfigService) {
     this.defaultTimeoutMs =
@@ -38,6 +41,11 @@ export class NodeDnsAdapter implements DnsResolver {
       configService
         ?.get<string>('DNS_DOH_FALLBACK_URL', DEFAULT_DOH_FALLBACK_URL)
         ?.trim() ?? DEFAULT_DOH_FALLBACK_URL;
+    this.retryDelayMs =
+      configService?.get<number>(
+        'DNS_RETRY_DELAY_MS',
+        DEFAULT_RETRY_DELAY_MS,
+      ) ?? DEFAULT_RETRY_DELAY_MS;
   }
 
   async resolveTxt(
@@ -52,32 +60,34 @@ export class NodeDnsAdapter implements DnsResolver {
     hostname: string,
     timeoutMs = this.defaultTimeoutMs,
   ): Promise<TxtLookupWithMeta> {
-    const perAttemptTimeout = Math.min(timeoutMs, 2_500);
-    const candidates: Array<{ label: string; server?: string }> = [
-      { label: 'system-dns' },
-      ...this.fallbackServers.map((server) => ({ label: server, server })),
-    ];
+    return this.withTransientRetry(async () => {
+      const perAttemptTimeout = Math.min(timeoutMs, 2_500);
+      const candidates: Array<{ label: string; server?: string }> = [
+        { label: 'system-dns' },
+        ...this.fallbackServers.map((server) => ({ label: server, server })),
+      ];
 
-    try {
-      return await this.tryTxtCandidates(
-        hostname,
-        candidates,
-        0,
-        perAttemptTimeout,
-      );
-    } catch (error) {
-      if (this.isAuthoritativeNegative(error)) {
+      try {
+        return await this.tryTxtCandidates(
+          hostname,
+          candidates,
+          0,
+          perAttemptTimeout,
+        );
+      } catch (error) {
+        if (this.isAuthoritativeNegative(error)) {
+          throw error;
+        }
+        if (this.dohFallbackUrl) {
+          return this.resolveTxtViaDoh(
+            hostname,
+            this.dohFallbackUrl,
+            Math.min(timeoutMs, 3_000),
+          );
+        }
         throw error;
       }
-      if (this.dohFallbackUrl) {
-        return this.resolveTxtViaDoh(
-          hostname,
-          this.dohFallbackUrl,
-          Math.min(timeoutMs, 3_000),
-        );
-      }
-      throw error;
-    }
+    });
   }
 
   private async tryTxtCandidates(
@@ -213,42 +223,75 @@ export class NodeDnsAdapter implements DnsResolver {
     hostname: string,
     timeoutMs = this.defaultTimeoutMs,
   ): Promise<MxRecordResult[]> {
-    return this.execute(dns.resolveMx(hostname), timeoutMs);
+    return this.withTransientRetry(() =>
+      this.execute(dns.resolveMx(hostname), timeoutMs),
+    );
   }
 
   async resolveA(
     hostname: string,
     timeoutMs = this.defaultTimeoutMs,
   ): Promise<string[]> {
-    return this.execute(dns.resolve4(hostname), timeoutMs);
+    return this.withTransientRetry(() =>
+      this.execute(dns.resolve4(hostname), timeoutMs),
+    );
   }
 
   async resolveAaaa(
     hostname: string,
     timeoutMs = this.defaultTimeoutMs,
   ): Promise<string[]> {
-    return this.execute(dns.resolve6(hostname), timeoutMs);
+    return this.withTransientRetry(() =>
+      this.execute(dns.resolve6(hostname), timeoutMs),
+    );
   }
 
   async resolveCaa(
     hostname: string,
     timeoutMs = this.defaultTimeoutMs,
   ): Promise<CaaRecordResult[]> {
-    return this.execute(dns.resolveCaa(hostname), timeoutMs);
+    return this.withTransientRetry(() =>
+      this.execute(dns.resolveCaa(hostname), timeoutMs),
+    );
   }
 
   async resolveNs(
     hostname: string,
     timeoutMs = this.defaultTimeoutMs,
   ): Promise<string[]> {
-    return this.execute(dns.resolveNs(hostname), timeoutMs);
+    return this.withTransientRetry(() =>
+      this.execute(dns.resolveNs(hostname), timeoutMs),
+    );
   }
 
   async resolveCname(
     hostname: string,
     timeoutMs = this.defaultTimeoutMs,
   ): Promise<string[]> {
-    return this.execute(dns.resolveCname(hostname), timeoutMs);
+    return this.withTransientRetry(() =>
+      this.execute(dns.resolveCname(hostname), timeoutMs),
+    );
+  }
+
+  private async withTransientRetry<T>(
+    operation: () => Promise<T>,
+    maxRetries = DEFAULT_TRANSIENT_RETRIES,
+    attempt = 0,
+  ): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      const isTransient =
+        error instanceof DnsLookupError &&
+        (error.code === 'TIMEOUT' ||
+          error.code === 'SERVFAIL' ||
+          error.code === 'UNKNOWN');
+      if (!isTransient || attempt >= maxRetries) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs));
+      return this.withTransientRetry(operation, maxRetries, attempt + 1);
+    }
   }
 
   private async execute<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {

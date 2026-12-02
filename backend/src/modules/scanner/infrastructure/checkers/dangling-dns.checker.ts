@@ -8,10 +8,27 @@ import { DomainChecker } from '../../domain/checker.interface';
 import { CheckerContext, CheckerResult } from '../../domain/scanner.types';
 import {
   DOMAIN_CHECKER_VERSION,
+  getDnsErrorMessage,
   isDnsNotFoundError,
 } from './checker.constants';
 
-const SUBDOMAINS_TO_CHECK = ['www', 'mail', 'autodiscover'];
+const SUBDOMAINS_TO_CHECK = [
+  'www',
+  'mail',
+  'autodiscover',
+  'autoconfig',
+  'email',
+  'newsletter',
+  'shop',
+  'store',
+  'blog',
+  'support',
+  'help',
+  'portal',
+  'app',
+  'cdn',
+  'status',
+];
 
 const THIRD_PARTY_SERVICE_PATTERNS: Array<{
   suffix: string;
@@ -36,6 +53,15 @@ function matchThirdPartyService(target: string): string | null {
   return hit ? hit.service : null;
 }
 
+function isSameDomainTarget(target: string, rootDomain: string): boolean {
+  const normalizedTarget = target.trim().toLowerCase().replace(/\.$/, '');
+  const normalizedRoot = rootDomain.trim().toLowerCase().replace(/\.$/, '');
+  return (
+    normalizedTarget === normalizedRoot ||
+    normalizedTarget.endsWith(`.${normalizedRoot}`)
+  );
+}
+
 @Injectable()
 export class DanglingDnsChecker implements DomainChecker {
   readonly checkType = 'FORGOTTEN_SERVICES' as const;
@@ -52,16 +78,54 @@ export class DanglingDnsChecker implements DomainChecker {
     );
     const perSubdomainResults = await Promise.all(
       checkedSubdomains.map((fqdn) =>
-        this.findDanglingCnamesForSubdomain(fqdn),
+        this.findDanglingCnamesForSubdomain(fqdn, context.domain),
       ),
     );
-    const suspectedDangling = perSubdomainResults.flat();
+    const suspectedDangling = perSubdomainResults.flatMap((r) => r.findings);
+    const transientErrors = perSubdomainResults
+      .map((r) => r.error)
+      .filter((e): e is string => e !== null);
+
+    if (suspectedDangling.length === 0 && transientErrors.length > 0) {
+      return {
+        checkType: this.checkType,
+        category: 'SECURITY',
+        logicalStatus: 'ERROR',
+        severity: 'LOW',
+        observedValue: null,
+        expectedCondition: 'No CNAME records pointing to NXDOMAIN targets',
+        evidence: { checkedSubdomains, error: transientErrors[0] },
+        source: 'dns-cname-dangling',
+        observedAt,
+        explanation:
+          'Forgotten services check failed due to a DNS resolver error or timeout.',
+        recommendationCode: null,
+        errorReason: transientErrors[0],
+        checkerVersion: DOMAIN_CHECKER_VERSION,
+        dnsRecords: [],
+      };
+    }
+
+    const hasThirdPartyTakeoverRisk = suspectedDangling.some(
+      (s) => s.classification !== 'BROKEN_RECORD',
+    );
+    const severity =
+      suspectedDangling.length > 0 && hasThirdPartyTakeoverRisk
+        ? 'HIGH'
+        : 'LOW';
+
+    let explanation = `Checked ${checkedSubdomains.length} standard subdomains; no dangling CNAME targets detected.`;
+    if (suspectedDangling.length > 0) {
+      explanation = hasThirdPartyTakeoverRisk
+        ? `Found ${suspectedDangling.length} subdomain CNAME(s) pointing to an external NXDOMAIN target (takeover risk).`
+        : `Found ${suspectedDangling.length} subdomain CNAME(s) pointing to a nonexistent hostname inside your own domain (broken record).`;
+    }
 
     return {
       checkType: this.checkType,
       category: 'SECURITY',
       logicalStatus: suspectedDangling.length > 0 ? 'WARNING' : 'PASS',
-      severity: suspectedDangling.length > 0 ? 'HIGH' : 'LOW',
+      severity,
       observedValue:
         suspectedDangling.length > 0
           ? suspectedDangling
@@ -76,10 +140,7 @@ export class DanglingDnsChecker implements DomainChecker {
       },
       source: 'dns-cname-dangling',
       observedAt,
-      explanation:
-        suspectedDangling.length > 0
-          ? `Found ${suspectedDangling.length} subdomain CNAME(s) pointing to an NXDOMAIN target (suspected dangling DNS risk).`
-          : `Checked ${checkedSubdomains.length} standard subdomains; no dangling CNAME targets detected.`,
+      explanation,
       recommendationCode:
         suspectedDangling.length > 0 ? 'REMOVE_DANGLING_CNAME' : null,
       errorReason: null,
@@ -88,60 +149,99 @@ export class DanglingDnsChecker implements DomainChecker {
     };
   }
 
-  private async findDanglingCnamesForSubdomain(fqdn: string): Promise<
-    Array<{
+  private async findDanglingCnamesForSubdomain(
+    fqdn: string,
+    rootDomain: string,
+  ): Promise<{
+    findings: Array<{
       subdomain: string;
       cnameTarget: string;
       classification: string;
       serviceHint: string | null;
       takeoverConfirmed: boolean;
       reason: string;
-    }>
-  > {
+    }>;
+    error: string | null;
+  }> {
     let cnames: string[];
     try {
       cnames = await this.dnsResolver.resolveCname(fqdn);
-    } catch {
-      return [];
+    } catch (error) {
+      return {
+        findings: [],
+        error: isDnsNotFoundError(error) ? null : getDnsErrorMessage(error),
+      };
     }
 
     const checks = await Promise.all(
       cnames.slice(0, 2).map(async (target) => {
-        const isNxDomain = await this.isTargetNxDomain(target);
-        if (!isNxDomain) {
-          return null;
+        const nxResult = await this.isTargetNxDomain(target);
+        if (nxResult.error) {
+          return { finding: null, error: nxResult.error };
+        }
+        if (!nxResult.nxdomain) {
+          return { finding: null, error: null };
+        }
+        const sameDomain = isSameDomainTarget(target, rootDomain);
+        if (sameDomain) {
+          return {
+            finding: {
+              subdomain: fqdn,
+              cnameTarget: target,
+              classification: 'BROKEN_RECORD',
+              serviceHint: null,
+              takeoverConfirmed: false,
+              reason:
+                'CNAME target is inside the same domain and returns NXDOMAIN (broken record; no external takeover risk)',
+            },
+            error: null,
+          };
         }
         const serviceHint = matchThirdPartyService(target);
         return {
-          subdomain: fqdn,
-          cnameTarget: target,
-          classification: serviceHint
-            ? 'THIRD_PARTY_UNCLAIMED_CANDIDATE'
-            : 'NXDOMAIN_TARGET',
-          serviceHint,
-          takeoverConfirmed: false,
-          reason: serviceHint
-            ? `CNAME points to ${serviceHint} target returning NXDOMAIN (suspected unclaimed service; takeover not confirmed)`
-            : 'CNAME target resolved to NXDOMAIN (suspected dangling DNS risk; takeover not confirmed)',
+          finding: {
+            subdomain: fqdn,
+            cnameTarget: target,
+            classification: serviceHint
+              ? 'THIRD_PARTY_UNCLAIMED_CANDIDATE'
+              : 'THIRD_PARTY_TAKEOVER_RISK',
+            serviceHint,
+            takeoverConfirmed: false,
+            reason: serviceHint
+              ? `CNAME points to ${serviceHint} target returning NXDOMAIN (takeover risk; takeover not confirmed)`
+              : 'CNAME target points to an external host returning NXDOMAIN (takeover risk; takeover not confirmed)',
+          },
+          error: null,
         };
       }),
     );
 
-    return checks.filter(
-      (item): item is NonNullable<typeof item> => item !== null,
-    );
+    return {
+      findings: checks
+        .map((c) => c.finding)
+        .filter((item): item is NonNullable<typeof item> => item !== null),
+      error: checks.find((c) => c.error !== null)?.error ?? null,
+    };
   }
 
-  private async isTargetNxDomain(target: string): Promise<boolean> {
+  private async isTargetNxDomain(
+    target: string,
+  ): Promise<{ nxdomain: boolean; error: string | null }> {
     try {
       await this.dnsResolver.resolveA(target);
-      return false;
+      return { nxdomain: false, error: null };
     } catch (err) {
-      return (
+      if (
         err instanceof DnsLookupError &&
         err.code === 'NXDOMAIN' &&
         isDnsNotFoundError(err)
-      );
+      ) {
+        return { nxdomain: true, error: null };
+      }
+      if (isDnsNotFoundError(err)) {
+        return { nxdomain: false, error: null };
+      }
+      return { nxdomain: false, error: getDnsErrorMessage(err) };
     }
   }
 }

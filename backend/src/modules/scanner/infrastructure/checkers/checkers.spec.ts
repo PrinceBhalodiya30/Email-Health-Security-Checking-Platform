@@ -195,8 +195,8 @@ describe('Scanner Checkers', () => {
         resolveTxt: jest.fn((name: string) =>
           name.startsWith('google.')
             ? Promise.resolve([
-              ['v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC'],
-            ])
+                ['v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC'],
+              ])
             : Promise.reject(new DnsLookupError('NXDOMAIN', 'none')),
         ),
       }),
@@ -697,9 +697,7 @@ describe('Scanner Checkers', () => {
       makeDns({
         resolveTxt: jest.fn((name: string) => {
           if (name === 'example.com') {
-            return Promise.resolve([
-              ['v=spf1 redirect=_spf-root.example.com'],
-            ]);
+            return Promise.resolve([['v=spf1 redirect=_spf-root.example.com']]);
           }
           if (name === '_spf-root.example.com') {
             return Promise.resolve([
@@ -732,7 +730,7 @@ describe('Scanner Checkers', () => {
       expect.arrayContaining([
         expect.objectContaining({
           domain: '_spf-root.example.com',
-          platform: null,
+          platform: 'unknown sender',
         }),
         expect.objectContaining({
           domain: 'shops.shopify.com',
@@ -782,9 +780,8 @@ describe('Scanner Checkers', () => {
     expect(partialOutage.logicalStatus).toBe('PASS');
     expect(partialOutage.explanation).toContain('score was not reduced');
 
-    const { ConfigurableBlocklistProvider } = await import(
-      '../providers/configurable-blocklist.provider'
-    );
+    const { ConfigurableBlocklistProvider } =
+      await import('../providers/configurable-blocklist.provider');
     const provider = new ConfigurableBlocklistProvider(
       {
         get: jest.fn((key: string, fallback: unknown) =>
@@ -801,7 +798,9 @@ describe('Scanner Checkers', () => {
         },
       } as never,
     );
-    const spamhaus = await provider.checkDomain('example.com', ['93.184.216.34']);
+    const spamhaus = await provider.checkDomain('example.com', [
+      '93.184.216.34',
+    ]);
     expect(spamhaus.results[0].status).toBe('UNAVAILABLE');
     expect(spamhaus.results[0].status).not.toBe('LISTED');
   });
@@ -839,5 +838,101 @@ describe('Scanner Checkers', () => {
       'We found similar domains. Check you own them.',
     );
     expect(res.explanation).not.toContain('potential impersonation');
+  });
+
+  it('returns ERROR (not SKIPPED or PASS) on DNS TIMEOUT for MtaSts, TlsRpt, Blocklists, Lookalike, and DanglingDns', async () => {
+    const timeoutErr = jest
+      .fn()
+      .mockRejectedValue(new DnsLookupError('TIMEOUT', 'DNS query timed out'));
+    const timeoutDns = makeDns({
+      resolveMx: timeoutErr,
+      resolveTxt: timeoutErr,
+      resolveA: timeoutErr,
+      resolveNs: timeoutErr,
+      resolveCname: timeoutErr,
+    });
+
+    const mta = await new MtaStsChecker(timeoutDns, {
+      get: jest.fn(),
+    } as never).execute(ctx);
+    const tls = await new TlsRptChecker(timeoutDns).execute(ctx);
+    const blk = await new BlocklistsChecker(timeoutDns, {
+      checkDomain: jest.fn(),
+    }).execute(ctx);
+    const look = await new LookalikeDomainsChecker(timeoutDns).execute(ctx);
+    const dang = await new DanglingDnsChecker(timeoutDns).execute(ctx);
+
+    expect(mta.logicalStatus).toBe('ERROR');
+    expect(mta.explanation).not.toContain('No MX records exist');
+    expect(tls.logicalStatus).toBe('ERROR');
+    expect(tls.explanation).not.toContain('No MX records exist');
+    expect(blk.logicalStatus).toBe('ERROR');
+    expect(blk.explanation).not.toContain('No MX records exist');
+    expect(look.logicalStatus).toBe('ERROR');
+    expect(dang.logicalStatus).toBe('ERROR');
+  });
+
+  it('DanglingDnsChecker classifies same-domain CNAME as broken record (LOW) and third-party as takeover risk (HIGH)', async () => {
+    const sameDomain = await new DanglingDnsChecker(
+      makeDns({
+        resolveCname: jest.fn((name: string) =>
+          name === 'autodiscover.example.com'
+            ? Promise.resolve(['hybrid.example.com'])
+            : Promise.reject(new DnsLookupError('NODATA', 'none')),
+        ),
+        resolveA: jest
+          .fn()
+          .mockRejectedValue(new DnsLookupError('NXDOMAIN', 'nxdomain')),
+      }),
+    ).execute(ctx);
+
+    expect(sameDomain.logicalStatus).toBe('WARNING');
+    expect(sameDomain.severity).toBe('LOW');
+    expect(sameDomain.explanation).toContain('broken record');
+
+    const thirdParty = await new DanglingDnsChecker(
+      makeDns({
+        resolveCname: jest.fn((name: string) =>
+          name === 'www.example.com'
+            ? Promise.resolve(['old-shop.myshopify.com'])
+            : Promise.reject(new DnsLookupError('NODATA', 'none')),
+        ),
+        resolveA: jest
+          .fn()
+          .mockRejectedValue(new DnsLookupError('NXDOMAIN', 'nxdomain')),
+      }),
+    ).execute(ctx);
+
+    expect(thirdParty.logicalStatus).toBe('WARNING');
+    expect(thirdParty.severity).toBe('HIGH');
+    expect(thirdParty.explanation).toContain('takeover risk');
+  });
+
+  it('DkimChecker records macro SPF includes as unknown sender and formats NOT_ASSESSED message', async () => {
+    const res = await new DkimChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) => {
+          if (name === 'example.com') {
+            return Promise.resolve([
+              ['v=spf1 include:%{ir}.%{v}.%{d}.spf.has.pphosted.com ~all'],
+            ]);
+          }
+          return Promise.reject(new DnsLookupError('NXDOMAIN', 'none'));
+        }),
+      }),
+      mockConfig,
+    ).execute(ctx);
+
+    expect(res.logicalStatus).toBe('NOT_ASSESSED');
+    expect(res.explanation).toContain(
+      "DKIM couldn't be checked: we don't know your selector",
+    );
+    expect(res.evidence.evaluatedIncludes).toEqual([
+      {
+        domain: 'spf.has.pphosted.com',
+        platform: 'Proofpoint',
+      },
+    ]);
+    expect(JSON.stringify(res.evidence)).not.toContain('%{');
   });
 });

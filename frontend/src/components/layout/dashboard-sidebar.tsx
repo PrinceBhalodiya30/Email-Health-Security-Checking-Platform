@@ -94,10 +94,10 @@ export function DashboardSidebar() {
                   key={item.href}
                   href={item.href}
                   className={cn(
-                    'flex items-center gap-2.5 rounded-lg px-3 py-2 text-[14px] font-medium transition-colors',
+                    'flex min-h-[44px] items-center gap-2.5 rounded-lg px-3 py-2 text-[14px] font-medium transition-all active:scale-[0.98]',
                     active
                       ? 'bg-primary-container text-on-primary-container'
-                      : 'text-on-surface-subtle hover:bg-surface-muted hover:text-on-surface',
+                      : 'text-on-surface-subtle hover:bg-surface-muted hover:text-on-surface active:bg-surface-muted',
                   )}
                 >
                   <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />

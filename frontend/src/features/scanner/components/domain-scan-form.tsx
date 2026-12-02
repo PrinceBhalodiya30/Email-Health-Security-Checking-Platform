@@ -1,8 +1,9 @@
 'use client';
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AlertCircle, Globe, Radar, Zap } from 'lucide-react';
+import { AlertCircle, Globe, Loader2, Radar, Zap } from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Button } from '@/components/ui/button';
 import { DomainChip } from '@/components/ui/chip';
@@ -17,6 +18,7 @@ import {
 export function DomainScanForm() {
   const router = useRouter();
   const mutation = useCreatePublicScanMutation();
+  const [isNavigating, setIsNavigating] = useState(false);
 
   const {
     register,
@@ -31,11 +33,15 @@ export function DomainScanForm() {
   const onSubmit = async (values: DomainScanFormValues) => {
     try {
       const result = await mutation.mutateAsync({ domain: values.domain });
+      setIsNavigating(true);
       router.push(`/scans/${result.scanId}`);
     } catch {
+      setIsNavigating(false);
       // Error surfaced via mutation.error
     }
   };
+
+  const isSubmitting = mutation.isPending || isNavigating;
 
   let apiError: string | null = null;
   if (mutation.error instanceof ApiError) {
@@ -51,6 +57,12 @@ export function DomainScanForm() {
         noValidate
         className="rounded-2xl border border-outline-subtle bg-surface p-3 shadow-sm sm:p-4"
       >
+        <label
+          htmlFor="store-domain-input"
+          className="mb-1.5 block text-left text-[13px] font-semibold text-on-surface"
+        >
+          Store domain
+        </label>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <div className="relative flex flex-1 items-center">
             <Globe
@@ -58,8 +70,8 @@ export function DomainScanForm() {
               aria-hidden="true"
             />
             <input
+              id="store-domain-input"
               type="text"
-              aria-label="Store domain"
               placeholder="yourdomain.com"
               inputMode="url"
               autoComplete="off"
@@ -71,11 +83,15 @@ export function DomainScanForm() {
           <Button
             type="submit"
             size="lg"
-            disabled={mutation.isPending}
+            disabled={isSubmitting}
             className="w-full sm:w-auto"
           >
-            <Radar className="h-5 w-5" aria-hidden="true" />
-            <span>{mutation.isPending ? 'Scanning...' : 'Scan Domain'}</span>
+            {isSubmitting ? (
+              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Radar className="h-5 w-5" aria-hidden="true" />
+            )}
+            <span>{isSubmitting ? 'Starting scan...' : 'Scan Domain'}</span>
           </Button>
         </div>
 

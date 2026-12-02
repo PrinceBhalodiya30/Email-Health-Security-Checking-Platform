@@ -222,6 +222,7 @@ describe('ScanOrchestratorService', () => {
     };
 
     const persistScanExecution = jest.fn().mockResolvedValue(true);
+    const recordScanCheckCompleted = jest.fn().mockResolvedValue(undefined);
     const orchestrator = new ScanOrchestratorService(
       [
         { checkType: 'MX', execute: jest.fn().mockResolvedValue(base) },
@@ -233,6 +234,8 @@ describe('ScanOrchestratorService', () => {
       new FindingGeneratorService(),
       { persistScanExecution },
       configService,
+      undefined,
+      { recordScanCheckCompleted } as never,
     );
 
     const outcome = await orchestrator.runScan({
@@ -241,6 +244,9 @@ describe('ScanOrchestratorService', () => {
       domainId: null,
       expectedStartedAt: new Date('2026-12-02T12:00:00Z'),
     });
+
+    expect(recordScanCheckCompleted).toHaveBeenCalledTimes(4);
+    expect(recordScanCheckCompleted).toHaveBeenCalledWith('scan-null-mx', 'MX');
 
     expect(outcome.scores.scoreTotal).toBe(100);
     expect(outcome.findingsCount).toBe(0);

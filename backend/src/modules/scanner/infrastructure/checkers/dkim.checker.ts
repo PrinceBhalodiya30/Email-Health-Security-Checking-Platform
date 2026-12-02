@@ -55,11 +55,51 @@ const SPF_SENDER_SELECTOR_MAP: Array<{
     pattern: /_spf\.google\.com|google\.com/i,
     selectors: ['google'],
   },
+  {
+    platform: 'Proofpoint',
+    pattern: /pphosted\.com|ppe-hosted\.com/i,
+    selectors: [],
+  },
+  {
+    platform: 'Mimecast',
+    pattern: /mimecast/i,
+    selectors: [],
+  },
+  {
+    platform: 'Salesforce',
+    pattern: /salesforce\.com/i,
+    selectors: [],
+  },
+  {
+    platform: 'Mandrill',
+    pattern: /mandrillapp\.com/i,
+    selectors: [],
+  },
+  {
+    platform: 'Mailgun',
+    pattern: /mailgun\.org/i,
+    selectors: [],
+  },
+  {
+    platform: 'Amazon SES',
+    pattern: /amazonses\.com/i,
+    selectors: [],
+  },
+  {
+    platform: 'Zendesk',
+    pattern: /zendesk\.com/i,
+    selectors: [],
+  },
+  {
+    platform: 'Postmark',
+    pattern: /postmarkapp\.com|mtasv\.net/i,
+    selectors: [],
+  },
 ];
 
 interface EvaluatedSpfInclude {
   domain: string;
-  platform: string | null;
+  platform: string;
 }
 
 @Injectable()
@@ -98,27 +138,8 @@ export class DkimChecker implements DomainChecker {
       ),
     );
 
-    const foundSelectors: Array<{
-      selector: string;
-      record: string;
-      validKey: boolean;
-    }> = [];
-    const dnsRecords: ObservedDnsRecord[] = [];
-    let transientErrorCount = 0;
-    let lastError: string | null = null;
-
-    for (const outcome of selectorOutcomes) {
-      if (outcome.dnsRecord) {
-        dnsRecords.push(outcome.dnsRecord);
-      }
-      if (outcome.found) {
-        foundSelectors.push(outcome.found);
-      }
-      if (outcome.transientError) {
-        transientErrorCount += 1;
-        lastError = outcome.transientError;
-      }
-    }
+    const { foundSelectors, dnsRecords, transientErrorCount, lastError } =
+      this.summarizeSelectorOutcomes(selectorOutcomes);
 
     if (foundSelectors.length === 0) {
       if (transientErrorCount === selectors.length && selectors.length > 0) {
@@ -163,7 +184,7 @@ export class DkimChecker implements DomainChecker {
         },
         source: 'dns-txt-dkim',
         observedAt,
-        explanation: `No DKIM records matched common selectors (${selectors.join(', ')}).${truncationNote} Selector discovery is incomplete without knowing your sender's exact selector.`,
+        explanation: `DKIM couldn't be checked: we don't know your selector (tried: ${selectors.join(', ')}).${truncationNote}`,
         recommendationCode: 'VERIFY_DKIM_SELECTOR',
         errorReason:
           'No matching DKIM selector discovered from common selector list',
@@ -206,6 +227,38 @@ export class DkimChecker implements DomainChecker {
       checkerVersion: DOMAIN_CHECKER_VERSION,
       dnsRecords,
     };
+  }
+
+  private summarizeSelectorOutcomes(
+    selectorOutcomes: Array<{
+      dnsRecord: ObservedDnsRecord | null;
+      found: { selector: string; record: string; validKey: boolean } | null;
+      transientError: string | null;
+    }>,
+  ) {
+    const foundSelectors: Array<{
+      selector: string;
+      record: string;
+      validKey: boolean;
+    }> = [];
+    const dnsRecords: ObservedDnsRecord[] = [];
+    let transientErrorCount = 0;
+    let lastError: string | null = null;
+
+    for (const outcome of selectorOutcomes) {
+      if (outcome.dnsRecord) {
+        dnsRecords.push(outcome.dnsRecord);
+      }
+      if (outcome.found) {
+        foundSelectors.push(outcome.found);
+      }
+      if (outcome.transientError) {
+        transientErrorCount += 1;
+        lastError = outcome.transientError;
+      }
+    }
+
+    return { foundSelectors, dnsRecords, transientErrorCount, lastError };
   }
 
   private async lookupSelector(
@@ -304,13 +357,20 @@ export class DkimChecker implements DomainChecker {
       const matched = SPF_SENDER_SELECTOR_MAP.find((m) =>
         m.pattern.test(domain),
       );
+      const cleanDomain = domain
+        .replace(/(?:%\{[^}]+\}\.?)+/g, '')
+        .replace(/^\.+/, '');
       evaluatedIncludes.push({
-        domain,
-        platform: matched?.platform ?? null,
+        domain: cleanDomain || (matched?.platform ?? 'macro-spf-include'),
+        platform: matched?.platform ?? 'unknown sender',
       });
-      if (matched) {
+      if (matched && matched.selectors.length > 0) {
         derived.push(...matched.selectors);
       }
+    }
+
+    if (domain.includes('%{')) {
+      return;
     }
 
     try {
@@ -323,37 +383,43 @@ export class DkimChecker implements DomainChecker {
         return;
       }
 
-      const tokens = spf.trim().split(/\s+/).slice(1);
-      for (const token of tokens) {
-        if (state.lookups >= MAX_SPF_INCLUDE_LOOKUPS) {
-          break;
-        }
-        const stripped = token.replace(/^[+\-~?]/, '').toLowerCase();
-        if (
-          !stripped.startsWith('include:') &&
-          !stripped.startsWith('redirect=')
-        ) {
-          continue;
-        }
-        const target = stripped.startsWith('include:')
-          ? stripped.slice('include:'.length)
-          : stripped.slice('redirect='.length);
-        if (!target || target.includes('%{')) {
-          continue;
-        }
-        state.lookups += 1;
-        await this.collectSpfIncludesRecursive(
-          target,
-          depth + 1,
-          visited,
-          state,
-          evaluatedIncludes,
-          derived,
-          true,
-        );
-      }
+      const targets = this.extractSpfTargets(spf, state);
+      await Promise.all(
+        targets.map((target) =>
+          this.collectSpfIncludesRecursive(
+            target,
+            depth + 1,
+            visited,
+            state,
+            evaluatedIncludes,
+            derived,
+            true,
+          ),
+        ),
+      );
     } catch {
       // Ignore transient/missing TXT on nested SPF include during DKIM hint discovery
     }
+  }
+
+  private extractSpfTargets(spf: string, state: { lookups: number }): string[] {
+    const targets: string[] = [];
+    for (const token of spf.trim().split(/\s+/).slice(1)) {
+      if (state.lookups >= MAX_SPF_INCLUDE_LOOKUPS) {
+        break;
+      }
+      const stripped = token.replace(/^[+\-~?]/, '').toLowerCase();
+      let target = '';
+      if (stripped.startsWith('include:')) {
+        target = stripped.slice('include:'.length);
+      } else if (stripped.startsWith('redirect=')) {
+        target = stripped.slice('redirect='.length);
+      }
+      if (target) {
+        state.lookups += 1;
+        targets.push(target);
+      }
+    }
+    return targets;
   }
 }

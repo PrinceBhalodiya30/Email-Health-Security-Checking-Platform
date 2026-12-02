@@ -5,7 +5,11 @@ import {
 } from '../../../../infrastructure/dns/dns-resolver.interface';
 import { DomainChecker } from '../../domain/checker.interface';
 import { CheckerContext, CheckerResult } from '../../domain/scanner.types';
-import { DOMAIN_CHECKER_VERSION } from './checker.constants';
+import {
+  DOMAIN_CHECKER_VERSION,
+  getDnsErrorMessage,
+  isDnsNotFoundError,
+} from './checker.constants';
 
 const MAX_LOOKALIKE_CANDIDATES = 6;
 
@@ -33,13 +37,42 @@ export class LookalikeDomainsChecker implements DomainChecker {
   async execute(context: CheckerContext): Promise<CheckerResult> {
     const observedAt = new Date();
     const candidates = this.generateBoundedCandidates(context.domain);
-    const targetInfraHosts = await this.resolveInfraHosts(context.domain);
+    const { hosts: targetInfraHosts, error: infraError } =
+      await this.resolveInfraHosts(context.domain);
     const probeResults = await Promise.all(
       candidates.map((item) => this.probeCandidate(item, targetInfraHosts)),
     );
-    const activeSignals = probeResults.filter(
-      (signal): signal is ActiveLookalikeSignal => signal !== null,
-    );
+    const activeSignals = probeResults
+      .map((p) => p.signal)
+      .filter((signal): signal is ActiveLookalikeSignal => signal !== null);
+    const probeErrors = probeResults
+      .map((p) => p.error)
+      .filter((err): err is string => err !== null);
+
+    if (
+      activeSignals.length === 0 &&
+      (probeErrors.length > 0 || infraError !== null)
+    ) {
+      const reason = probeErrors[0] ?? infraError ?? 'DNS resolver error';
+      return {
+        checkType: this.checkType,
+        category: 'SECURITY',
+        logicalStatus: 'ERROR',
+        severity: 'LOW',
+        observedValue: null,
+        expectedCondition:
+          'Bounded typo/homoglyph sample checked for active DNS risk signals',
+        evidence: { sampledCount: candidates.length, error: reason },
+        source: 'bounded-lookalike-dns',
+        observedAt,
+        explanation:
+          'Lookalike domains check failed due to a DNS resolver error or timeout.',
+        recommendationCode: null,
+        errorReason: reason,
+        checkerVersion: DOMAIN_CHECKER_VERSION,
+        dnsRecords: [],
+      };
+    }
 
     const activeVariantCount = activeSignals.filter(
       (s) => s.classification === 'ACTIVE_VARIANT',
@@ -136,10 +169,23 @@ export class LookalikeDomainsChecker implements DomainChecker {
     return unique;
   }
 
-  private async resolveInfraHosts(domain: string): Promise<Set<string>> {
+  private async resolveInfraHosts(
+    domain: string,
+  ): Promise<{ hosts: Set<string>; error: string | null }> {
+    let error: string | null = null;
     const [nsRecords, mxRecords] = await Promise.all([
-      this.dnsResolver.resolveNs(domain).catch(() => []),
-      this.dnsResolver.resolveMx(domain).catch(() => []),
+      this.dnsResolver.resolveNs(domain).catch((err) => {
+        if (!isDnsNotFoundError(err) && !error) {
+          error = getDnsErrorMessage(err);
+        }
+        return [];
+      }),
+      this.dnsResolver.resolveMx(domain).catch((err) => {
+        if (!isDnsNotFoundError(err) && !error) {
+          error = getDnsErrorMessage(err);
+        }
+        return [];
+      }),
     ]);
 
     const hosts = new Set<string>();
@@ -155,7 +201,7 @@ export class LookalikeDomainsChecker implements DomainChecker {
         hosts.add(normalized);
       }
     }
-    return hosts;
+    return { hosts, error };
   }
 
   private async probeCandidate(
@@ -164,17 +210,33 @@ export class LookalikeDomainsChecker implements DomainChecker {
       kind: string;
     },
     targetInfraHosts: Set<string>,
-  ): Promise<ActiveLookalikeSignal | null> {
+  ): Promise<{ signal: ActiveLookalikeSignal | null; error: string | null }> {
+    let transientError: string | null = null;
     const [aRecords, mxRecords, nsRecords] = await Promise.all([
-      this.dnsResolver.resolveA(item.candidate).catch(() => []),
-      this.dnsResolver.resolveMx(item.candidate).catch(() => []),
-      this.dnsResolver.resolveNs(item.candidate).catch(() => []),
+      this.dnsResolver.resolveA(item.candidate).catch((err) => {
+        if (!isDnsNotFoundError(err) && !transientError) {
+          transientError = getDnsErrorMessage(err);
+        }
+        return [];
+      }),
+      this.dnsResolver.resolveMx(item.candidate).catch((err) => {
+        if (!isDnsNotFoundError(err) && !transientError) {
+          transientError = getDnsErrorMessage(err);
+        }
+        return [];
+      }),
+      this.dnsResolver.resolveNs(item.candidate).catch((err) => {
+        if (!isDnsNotFoundError(err) && !transientError) {
+          transientError = getDnsErrorMessage(err);
+        }
+        return [];
+      }),
     ]);
     const hasA = aRecords.length > 0;
     const hasMx = mxRecords.length > 0;
 
     if (!hasA && !hasMx) {
-      return null;
+      return { signal: null, error: transientError };
     }
 
     const candidateHosts = [
@@ -194,13 +256,16 @@ export class LookalikeDomainsChecker implements DomainChecker {
         : 'POTENTIAL_IMPERSONATION';
 
     return {
-      candidate: item.candidate,
-      kind: item.kind,
-      classification,
-      hasA,
-      hasMx,
-      sharedDnsInfrastructure,
-      sharedHosts,
+      signal: {
+        candidate: item.candidate,
+        kind: item.kind,
+        classification,
+        hasA,
+        hasMx,
+        sharedDnsInfrastructure,
+        sharedHosts,
+      },
+      error: null,
     };
   }
 }

@@ -16,7 +16,7 @@ interface RecommendationTemplate {
 const CHECK_RECOMMENDATION_RULES: Record<string, RecommendationTemplate> = {
   MX: {
     title: 'Publish or add redundant MX records',
-    severity: 'MEDIUM',
+    severity: 'HIGH',
     suggestedAction:
       'Ensure at least one valid MX record points to your active mail provider (and add a backup MX if supported by your provider). Never remove existing MX records without verifying mail routing.',
     expectedBenefit:
@@ -133,6 +133,30 @@ const CHECK_RECOMMENDATION_RULES: Record<string, RecommendationTemplate> = {
   },
 };
 
+const MAIN_FIX_CHECKS = new Set<string>([
+  'SPF',
+  'DKIM',
+  'DMARC',
+  'MX',
+  'DOMAIN_EXPIRY',
+  'BLOCKLISTS',
+  'FORGOTTEN_SERVICES',
+]);
+
+const OPTIONAL_EXTRA_CHECKS = new Set<string>([
+  'MTA_STS',
+  'TLS_RPT',
+  'CAA',
+  'DNSSEC',
+]);
+
+const SEVERITY_PRIORITY_ORDER: Record<string, number> = {
+  CRITICAL: 1,
+  HIGH: 2,
+  MEDIUM: 3,
+  LOW: 4,
+};
+
 const FIX_PRIORITY_ORDER: Record<string, number> = {
   SPF: 1,
   DKIM: 2,
@@ -163,57 +187,67 @@ export class BasicRecommendationEngine {
     }
 
     for (const check of checks) {
-      if (check.status === 'PASS' || check.status === 'INFO') {
-        continue;
+      const recommendation = this.buildRecommendation(check, findingByCheck);
+      if (recommendation) {
+        recommendations.push(recommendation);
       }
-
-      if (check.status === 'SKIPPED' || check.status === 'ERROR') {
-        // Never fabricate failure fixes for unassessed checks; only note assessment prerequisites when applicable.
-        continue;
-      }
-
-      if (check.status !== 'WARN' && check.status !== 'FAIL') {
-        continue;
-      }
-
-      if (check.checkType === 'BLOCKLISTS' && check.status === 'WARN') {
-        // Partial DNSBL unavailability is not a confirmed listing; avoid false delisting advice.
-        continue;
-      }
-
-      const template = CHECK_RECOMMENDATION_RULES[check.checkType];
-      if (!template) {
-        continue;
-      }
-
-      const linkedFinding = findingByCheck.get(check.checkType);
-      const customAction = this.customizeSafeAction(check, template);
-      const severity = this.resolveSeverity(
-        check.status,
-        linkedFinding?.severity ?? template.severity,
-      );
-
-      recommendations.push({
-        title: customAction.title,
-        affectedCheck: check.checkType,
-        reason:
-          check.summary ??
-          linkedFinding?.detail ??
-          `${check.checkType} check returned ${check.status}.`,
-        observedEvidence: check.observedValue,
-        severity,
-        suggestedAction: customAction.suggestedAction,
-        expectedBenefit: template.expectedBenefit,
-        limitationsOrPrerequisites: customAction.limitationsOrPrerequisites,
-        assessmentRequired: false,
-      });
     }
 
     const mxFailed = checks.some(
       (c) => c.checkType === 'MX' && c.status === 'FAIL',
     );
+    return this.sortRecommendations(recommendations, mxFailed);
+  }
 
-    recommendations.sort((a, b) => {
+  private buildRecommendation(
+    check: BasicRecommendationCheckInput,
+    findingByCheck: Map<string, BasicRecommendationFindingInput>,
+  ): BasicRecommendation | null {
+    if (check.status !== 'WARN' && check.status !== 'FAIL') {
+      return null;
+    }
+    if (check.checkType === 'BLOCKLISTS' && check.status === 'WARN') {
+      return null;
+    }
+    const template = CHECK_RECOMMENDATION_RULES[check.checkType];
+    if (!template) {
+      return null;
+    }
+
+    const linkedFinding = findingByCheck.get(check.checkType);
+    const customAction = this.customizeSafeAction(check, template);
+    const severity = this.resolveSeverity(
+      check.status,
+      linkedFinding?.severity ?? template.severity,
+    );
+
+    return {
+      title: customAction.title,
+      affectedCheck: check.checkType,
+      reason:
+        check.summary ??
+        linkedFinding?.detail ??
+        `${check.checkType} check returned ${check.status}.`,
+      observedEvidence: check.observedValue,
+      severity,
+      suggestedAction: customAction.suggestedAction,
+      expectedBenefit: template.expectedBenefit,
+      limitationsOrPrerequisites: customAction.limitationsOrPrerequisites,
+      assessmentRequired: false,
+    };
+  }
+
+  private sortRecommendations(
+    recommendations: BasicRecommendation[],
+    mxFailed: boolean,
+  ): BasicRecommendation[] {
+    return recommendations.sort((a, b) => {
+      const severityDiff =
+        (SEVERITY_PRIORITY_ORDER[a.severity] ?? 99) -
+        (SEVERITY_PRIORITY_ORDER[b.severity] ?? 99);
+      if (severityDiff !== 0) {
+        return severityDiff;
+      }
       const priorityA =
         mxFailed && a.affectedCheck === 'MX'
           ? 0
@@ -224,8 +258,22 @@ export class BasicRecommendationEngine {
           : (FIX_PRIORITY_ORDER[b.affectedCheck] ?? 99);
       return priorityA - priorityB;
     });
+  }
 
-    return recommendations;
+  generateSplit(
+    checks: BasicRecommendationCheckInput[],
+    findings: BasicRecommendationFindingInput[] = [],
+  ): {
+    mainFixes: BasicRecommendation[];
+    optionalExtras: BasicRecommendation[];
+  } {
+    const all = this.generate(checks, findings);
+    return {
+      mainFixes: all.filter((r) => MAIN_FIX_CHECKS.has(r.affectedCheck)),
+      optionalExtras: all.filter((r) =>
+        OPTIONAL_EXTRA_CHECKS.has(r.affectedCheck),
+      ),
+    };
   }
 
   private customizeSafeAction(

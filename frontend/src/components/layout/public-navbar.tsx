@@ -4,7 +4,7 @@ import { Menu, ShieldCheck, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
-import { Button } from '@/components/ui/button';
+import { getButtonClassName } from '@/components/ui/button';
 import { useAuthSession } from '@/features/auth/use-auth';
 
 export function PublicNavbar() {
@@ -18,7 +18,7 @@ export function PublicNavbar() {
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-8">
         <Link
           href="/"
-          className="flex items-center gap-2.5 text-on-surface hover:opacity-90"
+          className="flex min-h-[44px] items-center gap-2.5 text-on-surface hover:opacity-90"
         >
           <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-on-primary">
             <ShieldCheck className="h-5 w-5" aria-hidden="true" />
@@ -30,12 +30,18 @@ export function PublicNavbar() {
 
         <nav
           aria-label="Primary"
-          className="hidden items-center gap-7 text-[14px] font-medium text-on-surface-subtle md:flex"
+          className="hidden items-center gap-5 text-[14px] font-medium text-on-surface-subtle md:flex"
         >
-          <Link href="/#how-it-works" className="hover:text-on-surface">
+          <Link
+            href="/#how-it-works"
+            className="inline-flex min-h-[44px] items-center rounded-lg px-2 transition-all active:scale-[0.98] active:bg-surface-muted hover:text-on-surface"
+          >
             How It Works
           </Link>
-          <Link href="/#checks-covered" className="hover:text-on-surface">
+          <Link
+            href="/#checks-covered"
+            className="inline-flex min-h-[44px] items-center rounded-lg px-2 transition-all active:scale-[0.98] active:bg-surface-muted hover:text-on-surface"
+          >
             Checks Covered
           </Link>
         </nav>
@@ -44,18 +50,17 @@ export function PublicNavbar() {
           {user ? (
             <Link
               href={user.platformRole === 'ADMIN' ? '/admin' : '/dashboard'}
-              className="hidden sm:inline-block"
+              className={getButtonClassName('primary', 'sm', 'hidden sm:inline-flex')}
             >
-              <Button variant="primary" size="sm">
-                {user.platformRole === 'ADMIN' ? 'Admin Console' : 'Dashboard'}
-              </Button>
+              {user.platformRole === 'ADMIN' ? 'Admin Console' : 'Dashboard'}
             </Link>
           ) : (
             !isLoginPage && (
-              <Link href="/login" className="hidden sm:inline-block">
-                <Button variant="secondary" size="sm">
-                  Sign In
-                </Button>
+              <Link
+                href="/login"
+                className={getButtonClassName('secondary', 'sm', 'hidden sm:inline-flex')}
+              >
+                Sign In
               </Link>
             )
           )}
@@ -65,7 +70,7 @@ export function PublicNavbar() {
             aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={mobileOpen}
             onClick={() => setMobileOpen((prev) => !prev)}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-outline-subtle text-on-surface md:hidden"
+            className="flex h-11 w-11 items-center justify-center rounded-lg border border-outline-subtle text-on-surface md:hidden"
           >
             {mobileOpen ? (
               <X className="h-5 w-5" aria-hidden="true" />
@@ -84,14 +89,14 @@ export function PublicNavbar() {
           <Link
             href="/#how-it-works"
             onClick={() => setMobileOpen(false)}
-            className="block rounded-lg px-3 py-2 text-on-surface-subtle hover:bg-surface-subtle"
+            className="flex min-h-[44px] items-center rounded-lg px-3 py-2 text-on-surface-subtle hover:bg-surface-subtle"
           >
             How It Works
           </Link>
           <Link
             href="/#checks-covered"
             onClick={() => setMobileOpen(false)}
-            className="block rounded-lg px-3 py-2 text-on-surface-subtle hover:bg-surface-subtle"
+            className="flex min-h-[44px] items-center rounded-lg px-3 py-2 text-on-surface-subtle hover:bg-surface-subtle"
           >
             Checks Covered
           </Link>
@@ -99,7 +104,7 @@ export function PublicNavbar() {
             <Link
               href="/dashboard"
               onClick={() => setMobileOpen(false)}
-              className="block rounded-lg px-3 py-2 font-semibold text-primary hover:bg-surface-subtle"
+              className="flex min-h-[44px] items-center rounded-lg px-3 py-2 font-semibold text-primary hover:bg-surface-subtle"
             >
               Dashboard
             </Link>
@@ -108,7 +113,7 @@ export function PublicNavbar() {
               <Link
                 href="/login"
                 onClick={() => setMobileOpen(false)}
-                className="block rounded-lg px-3 py-2 font-semibold text-primary hover:bg-surface-subtle"
+                className="flex min-h-[44px] items-center rounded-lg px-3 py-2 font-semibold text-primary hover:bg-surface-subtle"
               >
                 Sign In
               </Link>

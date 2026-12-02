@@ -78,7 +78,7 @@ export function StatusBadge({
   return (
     <output
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-[0.3px] whitespace-nowrap',
+        'inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-[0.3px] whitespace-normal sm:whitespace-nowrap',
         style.container,
         className,
       )}

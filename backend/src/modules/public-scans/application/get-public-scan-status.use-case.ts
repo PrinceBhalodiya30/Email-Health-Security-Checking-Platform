@@ -1,4 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
 import {
   assertValidPublicScanAccess,
   PublicScanStatusView,
@@ -16,6 +17,8 @@ export class GetPublicScanStatusUseCase {
   constructor(
     @Inject(PUBLIC_SCAN_REPOSITORY)
     private readonly scanRepository: PublicScanRepositoryPort,
+    @Optional()
+    private readonly redisService?: RedisService,
   ) {}
 
   async execute(
@@ -25,6 +28,11 @@ export class GetPublicScanStatusUseCase {
     const scan = await this.scanRepository.findById(scanId);
     const verified = assertValidPublicScanAccess(scan, accessToken);
 
-    return PublicScanStatusResponseDto.fromDomain(verified);
+    const completedChecks =
+      verified.status === 'RUNNING'
+        ? ((await this.redisService?.getScanCompletedChecks(verified.id)) ?? [])
+        : [];
+
+    return PublicScanStatusResponseDto.fromDomain(verified, completedChecks);
   }
 }

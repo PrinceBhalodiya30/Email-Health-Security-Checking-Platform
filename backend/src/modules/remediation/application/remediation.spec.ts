@@ -86,8 +86,8 @@ describe('Phase 6 Remediation, Fix Wizard, Fix Pack, and Report History', () => 
       expect(recs).toHaveLength(3);
       expect(recs.map((r) => r.affectedCheck)).toEqual([
         'SPF',
-        'DKIM',
         'DMARC',
+        'DKIM',
       ]);
 
       // SPF multi-record safety
@@ -95,13 +95,13 @@ describe('Phase 6 Remediation, Fix Wizard, Fix Pack, and Report History', () => 
       expect(recs[0].suggestedAction).toContain('legitimate sending service');
       expect(recs[0].suggestedAction).toContain('<= 10');
 
-      // DKIM never invents private keys
-      expect(recs[1].suggestedAction).toContain('Never invent');
-
       // DMARC enforcement warning
-      expect(recs[2].suggestedAction).toContain('p=none');
-      expect(recs[2].suggestedAction).toContain('p=quarantine');
-      expect(recs[2].suggestedAction).toContain('p=reject');
+      expect(recs[1].suggestedAction).toContain('p=none');
+      expect(recs[1].suggestedAction).toContain('p=quarantine');
+      expect(recs[1].suggestedAction).toContain('p=reject');
+
+      // DKIM never invents private keys
+      expect(recs[2].suggestedAction).toContain('Never invent');
     });
 
     it('orders fix recommendations with SPF, DKIM, DMARC, MX, DOMAIN_EXPIRY first and extra protection last', () => {
@@ -190,11 +190,11 @@ describe('Phase 6 Remediation, Fix Wizard, Fix Pack, and Report History', () => 
 
       expect(recs.map((r) => r.affectedCheck)).toEqual([
         'SPF',
-        'DKIM',
         'DMARC',
         'MX',
         'DOMAIN_EXPIRY',
         'FORGOTTEN_SERVICES',
+        'DKIM',
         'MTA_STS',
         'TLS_RPT',
         'DNSSEC',
@@ -234,6 +234,98 @@ describe('Phase 6 Remediation, Fix Wizard, Fix Pack, and Report History', () => 
       ]);
 
       expect(recs.map((r) => r.affectedCheck)).toEqual(['MX', 'SPF', 'DMARC']);
+    });
+
+    it('splits main fixes from optional extras (MTA_STS, TLS_RPT, CAA, DNSSEC)', () => {
+      const { mainFixes, optionalExtras } = engine.generateSplit([
+        {
+          checkType: 'SPF',
+          status: 'FAIL',
+          summary: 'No SPF',
+          observedValue: null,
+          recommendationCode: 'ADD_SPF_RECORD',
+          evidence: null,
+        },
+        {
+          checkType: 'MTA_STS',
+          status: 'WARN',
+          summary: 'No MTA-STS',
+          observedValue: null,
+          recommendationCode: 'ADD_MTA_STS',
+          evidence: null,
+        },
+        {
+          checkType: 'CAA',
+          status: 'WARN',
+          summary: 'No CAA',
+          observedValue: null,
+          recommendationCode: 'ADD_CAA_RECORDS',
+          evidence: null,
+        },
+      ]);
+
+      expect(mainFixes.map((r) => r.affectedCheck)).toEqual(['SPF']);
+      expect(optionalExtras.map((r) => r.affectedCheck)).toEqual([
+        'MTA_STS',
+        'CAA',
+      ]);
+    });
+
+    it('sorts mainFixes by severity first, then by impact', () => {
+      const { mainFixes } = engine.generateSplit(
+        [
+          {
+            checkType: 'DMARC',
+            status: 'WARN',
+            summary: 'p=none',
+            observedValue: null,
+            recommendationCode: 'ENFORCE_DMARC_POLICY',
+            evidence: null,
+          },
+          {
+            checkType: 'DOMAIN_EXPIRY',
+            status: 'FAIL',
+            summary: 'Expired',
+            observedValue: null,
+            recommendationCode: 'RENEW_DOMAIN_IMMEDIATELY',
+            evidence: null,
+          },
+          {
+            checkType: 'FORGOTTEN_SERVICES',
+            status: 'WARN',
+            summary: 'Broken record',
+            observedValue: null,
+            recommendationCode: 'REMOVE_DANGLING_CNAME',
+            evidence: null,
+          },
+        ],
+        [
+          {
+            checkType: 'DOMAIN_EXPIRY',
+            severity: 'CRITICAL',
+            title: 'Expired',
+            detail: 'Expired',
+          },
+          {
+            checkType: 'DMARC',
+            severity: 'MEDIUM',
+            title: 'p=none',
+            detail: 'p=none',
+          },
+          {
+            checkType: 'FORGOTTEN_SERVICES',
+            severity: 'LOW',
+            title: 'Broken record',
+            detail: 'Broken record',
+          },
+        ],
+      );
+
+      expect(mainFixes.map((r) => r.affectedCheck)).toEqual([
+        'DOMAIN_EXPIRY',
+        'DMARC',
+        'FORGOTTEN_SERVICES',
+      ]);
     });
   });
 

@@ -5,6 +5,7 @@ import {
   DnsLookupError,
   DnsResolver,
 } from '../../../infrastructure/dns/dns-resolver.interface';
+import { RedisService } from '../../../infrastructure/redis/redis.service';
 import { DOMAIN_CHECKER_VERSION } from '../infrastructure/checkers/checker.constants';
 import { DomainChecker, SCANNER_CHECKERS } from '../domain/checker.interface';
 import {
@@ -48,6 +49,8 @@ export class ScanOrchestratorService {
     @Optional()
     @Inject(DNS_RESOLVER)
     private readonly dnsResolver?: DnsResolver,
+    @Optional()
+    private readonly redisService?: RedisService,
   ) {}
 
   async runScan(command: RunScanCommand): Promise<RunScanOutcome> {
@@ -72,7 +75,14 @@ export class ScanOrchestratorService {
       : await this.executeWithConcurrency(
           this.checkers,
           concurrency,
-          async (checker) => this.runCheckerSafely(checker, context),
+          async (checker) => {
+            const res = await this.runCheckerSafely(checker, context);
+            await this.redisService?.recordScanCheckCompleted(
+              command.scanId,
+              checker.checkType,
+            );
+            return res;
+          },
         );
     const results = isNonexistent
       ? rawResults
@@ -213,9 +223,9 @@ export class ScanOrchestratorService {
       evidence: { domain, nxdomain: true },
       source: 'dns-nxdomain',
       observedAt,
-      explanation: `Domain ${domain} does not exist in public DNS (NXDOMAIN).`,
+      explanation: "This domain doesn't exist",
       recommendationCode: null,
-      errorReason: 'Domain does not exist (NXDOMAIN)',
+      errorReason: "This domain doesn't exist",
       checkerVersion: DOMAIN_CHECKER_VERSION,
       dnsRecords: [],
     }));

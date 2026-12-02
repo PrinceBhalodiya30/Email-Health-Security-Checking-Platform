@@ -5,7 +5,7 @@ import { CheckCircle2, Loader2, Lock } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ReactNode, useEffect, useRef, useState } from 'react';
-import { Button } from '@/components/ui/button';
+import { getButtonClassName } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { AuthUser, useAuthSession } from '@/features/auth/use-auth';
 import { apiRequest } from '@/lib/api/client';
@@ -157,12 +157,18 @@ export function DashboardShell({
                 Your organisations, claimed scans, managed domains, and
                 monitoring alerts are protected.
               </p>
-              <div className="mt-6 flex justify-center gap-3">
-                <Link href="/login">
-                  <Button>Sign In</Button>
+              <div className="mt-6 flex flex-wrap justify-center gap-3">
+                <Link
+                  href="/login"
+                  className={getButtonClassName('primary', 'md')}
+                >
+                  Sign In
                 </Link>
-                <Link href="/">
-                  <Button variant="secondary">Public Scanner</Button>
+                <Link
+                  href="/"
+                  className={getButtonClassName('secondary', 'md')}
+                >
+                  Public Scanner
                 </Link>
               </div>
             </Card>

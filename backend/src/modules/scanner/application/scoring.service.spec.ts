@@ -201,10 +201,10 @@ describe('ScoringService', () => {
     expect(report.grade).toBe('A');
   });
 
-  it('keeps no-MX and Null MX scans COMPLETE and marks scoreDelivery null', () => {
+  it('keeps intentional no-email Null MX scans COMPLETE and marks scoreDelivery null', () => {
     const nullMxResult: CheckerResult = {
       ...makeResult('MX', 'PASS'),
-      evidence: { nullMx: true },
+      evidence: { nullMx: true, intentionalNoEmailDomain: true },
     };
     const report = service.calculate(
       [
@@ -227,5 +227,89 @@ describe('ScoringService', () => {
     expect(report.finalScanStatus).toBe('COMPLETE');
     expect(report.scoreDelivery).toBeNull();
     expect(report.scoreTotal).toBe(100);
+  });
+
+  it('keeps no-MX domain COMPLETE and computes scoreDelivery: 0 (not null)', () => {
+    const report = service.calculate(
+      [
+        makeResult('MX', 'FAIL'),
+        makeResult('SPF', 'FAIL'),
+        makeResult('DMARC', 'FAIL'),
+        makeResult('DKIM', 'NOT_ASSESSED'),
+        makeResult('MTA_STS', 'NOT_ASSESSED'),
+        makeResult('TLS_RPT', 'NOT_ASSESSED'),
+        makeResult('BLOCKLISTS', 'NOT_ASSESSED'),
+        makeResult('CAA', 'WARNING'),
+        makeResult('DNSSEC', 'WARNING'),
+        makeResult('DOMAIN_EXPIRY', 'PASS'),
+        makeResult('FORGOTTEN_SERVICES', 'PASS'),
+        makeResult('LOOKALIKE_DOMAINS', 'INFO'),
+      ],
+      'v1.0.0',
+    );
+
+    expect(report.finalScanStatus).toBe('COMPLETE');
+    expect(report.scoreDelivery).toBe(0);
+    expect(report.scoreTotal).toBe(13);
+  });
+
+  it('returns null for scoreDelivery and scoreSecurity when MX, SPF, DKIM, and DMARC all error', () => {
+    const report = service.calculate(
+      [
+        makeResult('MX', 'ERROR'),
+        makeResult('SPF', 'ERROR'),
+        makeResult('DKIM', 'ERROR'),
+        makeResult('DMARC', 'ERROR'),
+        makeResult('MTA_STS', 'ERROR'),
+        makeResult('TLS_RPT', 'ERROR'),
+        makeResult('DNSSEC', 'ERROR'),
+        makeResult('CAA', 'ERROR'),
+        makeResult('BLOCKLISTS', 'ERROR'),
+        makeResult('LOOKALIKE_DOMAINS', 'ERROR'),
+        makeResult('FORGOTTEN_SERVICES', 'ERROR'),
+        makeResult('DOMAIN_EXPIRY', 'ERROR'),
+      ],
+      'v1.0.0',
+    );
+
+    expect(report.scoreTotal).toBeNull();
+    expect(report.scoreDelivery).toBeNull();
+    expect(report.scoreSecurity).toBeNull();
+    expect(report.grade).toBeNull();
+    expect(report.limitations).toContain(
+      "We couldn't reach DNS, please try again",
+    );
+  });
+
+  it('withholds overall score and grade when only DMARC errors (partial timeout)', () => {
+    const report = service.calculate(
+      [
+        makeResult('MX', 'PASS'),
+        makeResult('SPF', 'PASS'),
+        makeResult('DKIM', 'PASS'),
+        makeResult('DMARC', 'ERROR'),
+        makeResult('BLOCKLISTS', 'PASS'),
+        makeResult('DOMAIN_EXPIRY', 'PASS'),
+        makeResult('FORGOTTEN_SERVICES', 'PASS'),
+        makeResult('LOOKALIKE_DOMAINS', 'PASS'),
+      ],
+      'v1.0.0',
+    );
+
+    expect(report.finalScanStatus).toBe('PARTIAL');
+    expect(report.scoreTotal).toBeNull();
+    expect(report.grade).toBeNull();
+    expect(report.limitations.some((l) => l.includes('withheld'))).toBe(true);
+  });
+
+  it('emits distinct NXDOMAIN message when domain does not exist', () => {
+    const nxResult: CheckerResult = {
+      ...makeResult('MX', 'NOT_ASSESSED'),
+      evidence: { nxdomain: true },
+    };
+    const report = service.calculate([nxResult], 'v1.0.0');
+
+    expect(report.finalScanStatus).toBe('FAILED');
+    expect(report.limitations).toContain("This domain doesn't exist");
   });
 });

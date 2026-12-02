@@ -9,7 +9,11 @@ import {
 } from '../../domain/blocklist-provider.interface';
 import { DomainChecker } from '../../domain/checker.interface';
 import { CheckerContext, CheckerResult } from '../../domain/scanner.types';
-import { DOMAIN_CHECKER_VERSION } from './checker.constants';
+import {
+  DOMAIN_CHECKER_VERSION,
+  getDnsErrorMessage,
+  isDnsNotFoundError,
+} from './checker.constants';
 
 @Injectable()
 export class BlocklistsChecker implements DomainChecker {
@@ -40,7 +44,28 @@ export class BlocklistsChecker implements DomainChecker {
       for (const v4 of v4Lists) {
         ips.push(...v4);
       }
-    } catch {
+    } catch (error) {
+      if (!isDnsNotFoundError(error)) {
+        const reason = getDnsErrorMessage(error);
+        return {
+          checkType: this.checkType,
+          category: 'DELIVERY',
+          logicalStatus: 'ERROR',
+          severity: 'LOW',
+          observedValue: null,
+          expectedCondition:
+            'Mail-host IPs not listed on configured blocklists',
+          evidence: { error: reason },
+          source: 'blocklist-provider',
+          observedAt: new Date(),
+          explanation:
+            'Blocklists check failed because MX DNS lookup failed due to a resolver error or timeout.',
+          recommendationCode: null,
+          errorReason: reason,
+          checkerVersion: DOMAIN_CHECKER_VERSION,
+          dnsRecords: [],
+        };
+      }
       // No MX records resolved
     }
 

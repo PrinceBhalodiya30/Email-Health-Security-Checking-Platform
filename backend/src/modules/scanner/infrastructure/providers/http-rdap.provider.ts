@@ -41,7 +41,7 @@ export class HttpRdapProvider implements RdapProvider {
     private readonly configService: ConfigService,
     private readonly httpClient: SafeHttpClientService,
     private readonly prisma: PrismaService,
-  ) { }
+  ) {}
 
   async lookupDomain(domain: string): Promise<RdapLookupResult> {
     const enabled = this.configService.get<boolean>('RDAP_ENABLED', true);
@@ -78,7 +78,11 @@ export class HttpRdapProvider implements RdapProvider {
     let lastFailure: RdapLookupResult | null = null;
     for (const url of candidateUrls) {
       const attempt = await this.lookupFromUrl(url, domain, cacheKey);
-      if (attempt.status === 'FOUND' || attempt.status === 'REDACTED' || attempt.status === 'NOT_FOUND') {
+      if (
+        attempt.status === 'FOUND' ||
+        attempt.status === 'REDACTED' ||
+        attempt.status === 'NOT_FOUND'
+      ) {
         return attempt;
       }
       lastFailure = attempt;
@@ -144,9 +148,9 @@ export class HttpRdapProvider implements RdapProvider {
 
       const expiryEvent = Array.isArray(parsed.events)
         ? parsed.events.find(
-          (e) =>
-            e.eventAction === 'expiration' && typeof e.eventDate === 'string',
-        )
+            (e) =>
+              e.eventAction === 'expiration' && typeof e.eventDate === 'string',
+          )
         : undefined;
       const expiresAt = expiryEvent?.eventDate ?? null;
 

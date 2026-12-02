@@ -276,7 +276,26 @@ describe('Public Scans Use Cases', () => {
     const status = await statusUseCase.execute('scan-1', validToken);
     expect(status.scanId).toBe('scan-1');
     expect(status.domain).toBe('example.com');
+    expect(status.progressPercent).toBe(100);
+    expect(status.completedChecks).toEqual([]);
     expect(JSON.stringify(status)).not.toContain('accessTokenHash');
+
+    // RUNNING scan reads completedChecks from Redis and computes real progressPercent
+    const { repo: runningRepo } = makeRepo({
+      findById: jest.fn().mockResolvedValue({
+        ...baseScan,
+        status: 'RUNNING',
+      }),
+    });
+    const runningUseCase = new GetPublicScanStatusUseCase(runningRepo, {
+      getScanCompletedChecks: jest
+        .fn()
+        .mockResolvedValue(['MX', 'SPF', 'DMARC']),
+    } as never);
+    const runningStatus = await runningUseCase.execute('scan-1', validToken);
+    expect(runningStatus.progressPercent).toBe(25);
+    expect(runningStatus.completedChecks).toEqual(['MX', 'SPF', 'DMARC']);
+    expect(runningStatus.totalChecksCount).toBe(12);
   });
 
   it('throws ScanReportNotReadyError when scan is still QUEUED or RUNNING', async () => {

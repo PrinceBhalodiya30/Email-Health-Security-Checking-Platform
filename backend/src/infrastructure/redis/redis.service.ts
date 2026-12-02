@@ -31,6 +31,33 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  async recordScanCheckCompleted(
+    scanId: string,
+    checkType: string,
+  ): Promise<void> {
+    try {
+      if (this.client.status === 'wait') {
+        await this.client.connect();
+      }
+      const key = `scan:progress:${scanId}`;
+      await this.client.sadd(key, checkType);
+      await this.client.expire(key, 600);
+    } catch {
+      // Progress tracking is best-effort; never fail a scan on Redis error
+    }
+  }
+
+  async getScanCompletedChecks(scanId: string): Promise<string[]> {
+    try {
+      if (this.client.status === 'wait') {
+        await this.client.connect();
+      }
+      return await this.client.smembers(`scan:progress:${scanId}`);
+    } catch {
+      return [];
+    }
+  }
+
   async onModuleDestroy(): Promise<void> {
     if (this.client.status !== 'end') {
       await this.client.quit().catch(() => {

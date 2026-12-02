@@ -71,11 +71,15 @@ export interface PublicScanScoresView {
   scoreExplanation: string | null;
 }
 
+export const TOTAL_DIAGNOSTIC_CHECKS = 12;
+
 export interface PublicScanStatusView {
   scanId: string;
   domain: string;
   status: PublicScanStatus;
   progressPercent: number;
+  completedChecks: string[];
+  totalChecksCount: number;
   requestedAt: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -153,12 +157,22 @@ export function assertValidPublicScanAccess(
   return scan;
 }
 
-export function computeScanProgressPercent(status: PublicScanStatus): number {
+export function computeScanProgressPercent(
+  status: PublicScanStatus,
+  completedCount = 0,
+  totalChecksCount = TOTAL_DIAGNOSTIC_CHECKS,
+): number {
   switch (status) {
     case 'QUEUED':
-      return 10;
+      return 0;
     case 'RUNNING':
-      return 50;
+      if (completedCount <= 0 || totalChecksCount <= 0) {
+        return 5;
+      }
+      return Math.min(
+        95,
+        Math.round((completedCount / totalChecksCount) * 100),
+      );
     case 'COMPLETE':
     case 'PARTIAL':
     case 'FAILED':

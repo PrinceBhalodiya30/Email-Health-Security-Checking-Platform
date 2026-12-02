@@ -38,7 +38,7 @@ export default function LandingPage() {
         {/* 3-Step Journey Strip */}
         <section
           id="how-it-works"
-          className="mx-auto max-w-6xl px-4 py-16 sm:px-8"
+          className="mx-auto max-w-6xl scroll-mt-[65px] px-4 py-16 sm:px-8"
         >
           <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
             <Card variant="elevated">
@@ -97,7 +97,7 @@ export default function LandingPage() {
         {/* 12 Checks Coverage Grid */}
         <section
           id="checks-covered"
-          className="border-t border-outline-subtle bg-surface-subtle px-4 py-16 sm:px-8"
+          className="scroll-mt-[65px] border-t border-outline-subtle bg-surface-subtle px-4 py-16 sm:px-8"
         >
           <div className="mx-auto max-w-6xl">
             <div className="max-w-2xl">

@@ -12,7 +12,7 @@ import {
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { Button } from '@/components/ui/button';
+import { Button, getButtonClassName } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { useAuthSession } from '@/features/auth/use-auth';
 import { ScanReportBody } from '@/features/reports/components/scan-report-body';
@@ -42,12 +42,15 @@ function ReportNoticeCard({
         {icon}
         <h1 className="mt-4 text-[24px] font-semibold">{title}</h1>
         <p className="mt-2 text-[15px] text-on-surface-subtle">{message}</p>
-        <div className="mt-6 flex justify-center gap-3">
-          <Link href="/">
-            <Button>Run a New Scan</Button>
+        <div className="mt-6 flex flex-wrap justify-center gap-3">
+          <Link href="/" className={getButtonClassName('primary', 'md')}>
+            Run a New Scan
           </Link>
-          <Link href="/dashboard">
-            <Button variant="secondary">Go to Dashboard</Button>
+          <Link
+            href="/dashboard"
+            className={getButtonClassName('secondary', 'md')}
+          >
+            Go to Dashboard
           </Link>
         </div>
       </Card>
@@ -212,11 +215,9 @@ export function PublicScanReportView({
                   : 'Save & Claim to Workspace'}
               </span>
             </Button>
-            <Link href="/">
-              <Button variant="secondary" size="sm">
-                <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                <span>Run New Scan</span>
-              </Button>
+            <Link href="/" className={getButtonClassName('secondary', 'sm')}>
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              <span>Run New Scan</span>
             </Link>
             <Button
               variant="secondary"

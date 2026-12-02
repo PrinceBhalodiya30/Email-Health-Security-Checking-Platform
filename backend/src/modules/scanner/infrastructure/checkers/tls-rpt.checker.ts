@@ -26,7 +26,27 @@ export class TlsRptChecker implements DomainChecker {
     try {
       const mx = await this.dnsResolver.resolveMx(context.domain);
       hasMx = mx.some((r) => Boolean(r.exchange) && r.exchange !== '.');
-    } catch {
+    } catch (error) {
+      if (!isDnsNotFoundError(error)) {
+        const reason = getDnsErrorMessage(error);
+        return {
+          checkType: this.checkType,
+          category: 'DELIVERY',
+          logicalStatus: 'ERROR',
+          severity: 'LOW',
+          observedValue: null,
+          expectedCondition: 'Valid v=TLSRPTv1 TXT record at _smtp._tls',
+          evidence: { error: reason },
+          source: 'dns-txt-tls-rpt',
+          observedAt,
+          explanation:
+            'TLS-RPT check failed because MX DNS lookup failed due to a resolver error or timeout.',
+          recommendationCode: null,
+          errorReason: reason,
+          checkerVersion: DOMAIN_CHECKER_VERSION,
+          dnsRecords: [],
+        };
+      }
       hasMx = false;
     }
 

@@ -173,102 +173,68 @@ export class ScoringService {
     rulesVersion: string,
     now: Date = new Date(),
   ): NormalizedScoreReport {
-    const perCheckScores: CheckScoreEntry[] = [];
-    const limitations: string[] = [];
-
     const mxResult = results.find((r) => r.checkType === 'MX');
     const isNoOrNullMx =
       mxResult !== undefined &&
       (mxResult.logicalStatus === 'FAIL' || mxResult.evidence?.nullMx === true);
+    const isIntentionalNoEmailDomain =
+      mxResult?.evidence?.intentionalNoEmailDomain === true;
+    const allCoreFourErrored = ['MX', 'SPF', 'DKIM', 'DMARC'].every(
+      (type) =>
+        results.find((r) => r.checkType === type)?.logicalStatus === 'ERROR',
+    );
 
-    let deliveryEarned = 0;
-    let deliveryMax = 0;
-    let securityEarned = 0;
-    let securityMax = 0;
-    let totalEarned = 0;
-    let totalMax = 0;
-    let assessedCoreCount = 0;
-    let assessedCount = 0;
-    let notAssessedCount = 0;
-    let errorCount = 0;
-    let blockingNotAssessedCount = 0;
-    let blockingErrorCount = 0;
-
-    for (const result of results) {
-      const weight = CHECK_WEIGHT_TABLE[result.checkType];
-      const dbStatus = mapLogicalStatusToDb(result.logicalStatus);
-      const included = isAssessedStatus(result.logicalStatus);
-
-      let score: number | null = null;
-      if (included) {
-        assessedCount += 1;
-        if (CORE_CHECK_TYPES.has(result.checkType)) {
-          assessedCoreCount += 1;
-        }
-        score = computeAssessedScore(
-          result.logicalStatus as 'PASS' | 'WARNING' | 'FAIL',
-          weight.maxScore,
-          weight.warnRatio,
-        );
-
-        totalEarned += score;
-        totalMax += weight.maxScore;
-
-        if (weight.countsTowardDelivery ?? weight.category === 'DELIVERY') {
-          deliveryEarned += score;
-          deliveryMax += weight.maxScore;
-        }
-        if (weight.countsTowardSecurity ?? weight.category === 'SECURITY') {
-          securityEarned += score;
-          securityMax += weight.maxScore;
-        }
-      } else if (result.logicalStatus === 'NOT_ASSESSED') {
-        const reason = result.errorReason ?? result.explanation;
-        notAssessedCount += 1;
-        const skippedForNoMx =
-          isNoOrNullMx && MX_DEPENDENT_CHECKS.has(result.checkType);
-        if (
-          !NON_BLOCKING_PARTIAL_CHECKS.has(result.checkType) &&
-          !skippedForNoMx
-        ) {
-          blockingNotAssessedCount += 1;
-        }
-        limitations.push(`${result.checkType} was not assessed (${reason})`);
-      } else if (result.logicalStatus === 'ERROR') {
-        const reason = result.errorReason ?? result.explanation;
-        errorCount += 1;
-        if (!NON_BLOCKING_PARTIAL_CHECKS.has(result.checkType)) {
-          blockingErrorCount += 1;
-        }
-        limitations.push(
-          `${result.checkType} encountered a technical error (${reason})`,
-        );
-      }
-
-      perCheckScores.push({
-        checkType: result.checkType,
-        category: weight.category,
-        dbStatus,
-        score,
-        maxScore: weight.maxScore,
-        includedInScore: included,
-      });
-    }
+    const {
+      perCheckScores,
+      limitations,
+      deliveryEarned,
+      deliveryMax,
+      securityEarned,
+      securityMax,
+      totalEarned,
+      totalMax,
+      assessedCoreCount,
+      assessedCount,
+      notAssessedCount,
+      errorCount,
+      blockingNotAssessedCount,
+      blockingErrorCount,
+    } = this.evaluateResults(results, isNoOrNullMx);
 
     const scoreDelivery =
-      !isNoOrNullMx && deliveryMax > 0
+      !allCoreFourErrored && !isIntentionalNoEmailDomain && deliveryMax > 0
         ? Math.round((deliveryEarned / deliveryMax) * 100)
         : null;
     const scoreSecurity =
-      securityMax > 0 ? Math.round((securityEarned / securityMax) * 100) : null;
+      !allCoreFourErrored && securityMax > 0
+        ? Math.round((securityEarned / securityMax) * 100)
+        : null;
 
-    // Require at least 2 core checks (MX, SPF, DMARC) to present a total score
-    const hasSufficientCoreEvidence = assessedCoreCount >= 2 && totalMax > 0;
+    const coreErrored = ['MX', 'SPF', 'DMARC'].filter(
+      (type) =>
+        results.find((r) => r.checkType === type)?.logicalStatus === 'ERROR',
+    );
+    const hasCoreError = coreErrored.length > 0;
+    const isNxdomain = results.some((r) => r.evidence?.nxdomain === true);
+
+    // Require at least 2 core checks (MX, SPF, DMARC) AND no core check errors to present a reliable grade
+    const hasSufficientCoreEvidence =
+      assessedCoreCount >= 2 && totalMax > 0 && !hasCoreError;
     const scoreTotal = hasSufficientCoreEvidence
       ? Math.round((totalEarned / totalMax) * 100)
       : null;
 
-    if (!hasSufficientCoreEvidence) {
+    if (assessedCount === 0) {
+      limitations.push(
+        isNxdomain
+          ? "This domain doesn't exist"
+          : "We couldn't reach DNS, please try again",
+      );
+    } else if (hasCoreError) {
+      limitations.push(
+        `Core check(s) errored (${coreErrored.join(', ')}); overall score and grade are withheld until all core checks complete.`,
+      );
+    } else if (!hasSufficientCoreEvidence) {
       limitations.push(
         'Insufficient core DNS checks completed (MX, SPF, DMARC) to compute a reliable overall score.',
       );
@@ -303,5 +269,149 @@ export class ScoringService {
       limitations,
       perCheckScores,
     };
+  }
+
+  private evaluateResults(results: CheckerResult[], isNoOrNullMx: boolean) {
+    const state = {
+      perCheckScores: [] as CheckScoreEntry[],
+      limitations: [] as string[],
+      deliveryEarned: 0,
+      deliveryMax: 0,
+      securityEarned: 0,
+      securityMax: 0,
+      totalEarned: 0,
+      totalMax: 0,
+      assessedCoreCount: 0,
+      assessedCount: 0,
+      notAssessedCount: 0,
+      errorCount: 0,
+      blockingNotAssessedCount: 0,
+      blockingErrorCount: 0,
+    };
+
+    for (const result of results) {
+      this.accumulateCheckResult(result, isNoOrNullMx, state);
+    }
+
+    return state;
+  }
+
+  private accumulateCheckResult(
+    result: CheckerResult,
+    isNoOrNullMx: boolean,
+    state: {
+      perCheckScores: CheckScoreEntry[];
+      limitations: string[];
+      deliveryEarned: number;
+      deliveryMax: number;
+      securityEarned: number;
+      securityMax: number;
+      totalEarned: number;
+      totalMax: number;
+      assessedCoreCount: number;
+      assessedCount: number;
+      notAssessedCount: number;
+      errorCount: number;
+      blockingNotAssessedCount: number;
+      blockingErrorCount: number;
+    },
+  ): void {
+    const weight = CHECK_WEIGHT_TABLE[result.checkType];
+    const included = isAssessedStatus(result.logicalStatus);
+    let score: number | null = null;
+
+    if (included) {
+      score = this.recordAssessed(result, weight, state);
+    } else {
+      this.recordUnassessed(result, isNoOrNullMx, state);
+    }
+
+    state.perCheckScores.push({
+      checkType: result.checkType,
+      category: weight.category,
+      dbStatus: mapLogicalStatusToDb(result.logicalStatus),
+      score,
+      maxScore: weight.maxScore,
+      includedInScore: included,
+    });
+  }
+
+  private recordAssessed(
+    result: CheckerResult,
+    weight: CheckWeightConfig,
+    state: {
+      deliveryEarned: number;
+      deliveryMax: number;
+      securityEarned: number;
+      securityMax: number;
+      totalEarned: number;
+      totalMax: number;
+      assessedCoreCount: number;
+      assessedCount: number;
+    },
+  ): number {
+    state.assessedCount += 1;
+    if (CORE_CHECK_TYPES.has(result.checkType)) {
+      state.assessedCoreCount += 1;
+    }
+    const score = computeAssessedScore(
+      result.logicalStatus as 'PASS' | 'WARNING' | 'FAIL',
+      weight.maxScore,
+      weight.warnRatio,
+    );
+    state.totalEarned += score;
+    state.totalMax += weight.maxScore;
+    if (weight.countsTowardDelivery ?? weight.category === 'DELIVERY') {
+      state.deliveryEarned += score;
+      state.deliveryMax += weight.maxScore;
+    }
+    if (weight.countsTowardSecurity ?? weight.category === 'SECURITY') {
+      state.securityEarned += score;
+      state.securityMax += weight.maxScore;
+    }
+    return score;
+  }
+
+  private recordUnassessed(
+    result: CheckerResult,
+    isNoOrNullMx: boolean,
+    state: {
+      limitations: string[];
+      notAssessedCount: number;
+      errorCount: number;
+      blockingNotAssessedCount: number;
+      blockingErrorCount: number;
+    },
+  ): void {
+    const reason = result.errorReason ?? result.explanation;
+    if (result.logicalStatus === 'NOT_ASSESSED') {
+      state.notAssessedCount += 1;
+      if (this.isBlockingNotAssessed(result.checkType, isNoOrNullMx)) {
+        state.blockingNotAssessedCount += 1;
+      }
+      state.limitations.push(
+        `${result.checkType} was not assessed (${reason})`,
+      );
+      return;
+    }
+    if (result.logicalStatus === 'ERROR') {
+      state.errorCount += 1;
+      if (!NON_BLOCKING_PARTIAL_CHECKS.has(result.checkType)) {
+        state.blockingErrorCount += 1;
+      }
+      state.limitations.push(
+        `${result.checkType} encountered a technical error (${reason})`,
+      );
+    }
+  }
+
+  private isBlockingNotAssessed(
+    checkType: ScannerCheckType,
+    isNoOrNullMx: boolean,
+  ): boolean {
+    if (NON_BLOCKING_PARTIAL_CHECKS.has(checkType)) {
+      return false;
+    }
+    return !(isNoOrNullMx && MX_DEPENDENT_CHECKS.has(checkType));
   }
 }
