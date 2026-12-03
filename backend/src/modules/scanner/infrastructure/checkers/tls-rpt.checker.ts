@@ -20,16 +20,23 @@ export class TlsRptChecker implements DomainChecker {
     private readonly dnsResolver: DnsResolver,
   ) {}
 
-  async execute(context: CheckerContext): Promise<CheckerResult> {
-    const observedAt = new Date();
-    let hasMx: boolean;
+  private async checkMxPresence(
+    domain: string,
+    observedAt: Date,
+  ): Promise<{ hasMx: boolean; errorResult?: CheckerResult }> {
     try {
-      const mx = await this.dnsResolver.resolveMx(context.domain);
-      hasMx = mx.some((r) => Boolean(r.exchange) && r.exchange !== '.');
+      const mx = await this.dnsResolver.resolveMx(domain);
+      return {
+        hasMx: mx.some((r) => Boolean(r.exchange) && r.exchange !== '.'),
+      };
     } catch (error) {
-      if (!isDnsNotFoundError(error)) {
-        const reason = getDnsErrorMessage(error);
-        return {
+      if (isDnsNotFoundError(error)) {
+        return { hasMx: false };
+      }
+      const reason = getDnsErrorMessage(error);
+      return {
+        hasMx: false,
+        errorResult: {
           checkType: this.checkType,
           category: 'DELIVERY',
           logicalStatus: 'ERROR',
@@ -45,12 +52,19 @@ export class TlsRptChecker implements DomainChecker {
           errorReason: reason,
           checkerVersion: DOMAIN_CHECKER_VERSION,
           dnsRecords: [],
-        };
-      }
-      hasMx = false;
+        },
+      };
+    }
+  }
+
+  async execute(context: CheckerContext): Promise<CheckerResult> {
+    const observedAt = new Date();
+    const mxCheck = await this.checkMxPresence(context.domain, observedAt);
+    if (mxCheck.errorResult) {
+      return mxCheck.errorResult;
     }
 
-    if (!hasMx) {
+    if (!mxCheck.hasMx) {
       return {
         checkType: this.checkType,
         category: 'DELIVERY',
@@ -78,7 +92,11 @@ export class TlsRptChecker implements DomainChecker {
     try {
       const rows = await this.dnsResolver.resolveTxt(queryName);
       const strings = rows.map((c) => c.join(''));
-      const tlsRpt = strings.find((s) => /^v=TLSRPTv1/i.test(s.trim()));
+      const matchingRecords = strings.filter((s) =>
+        /^v=TLSRPTv1(\s*;|$)/i.test(s.trim()),
+      );
+      const otherTxtRecordCount = strings.length - matchingRecords.length;
+      const tlsRpt = matchingRecords[0];
 
       if (!tlsRpt) {
         return {
@@ -88,7 +106,10 @@ export class TlsRptChecker implements DomainChecker {
           severity: 'LOW',
           observedValue: null,
           expectedCondition: 'Valid v=TLSRPTv1 TXT record at _smtp._tls',
-          evidence: { records: strings },
+          evidence: {
+            records: [],
+            ...(otherTxtRecordCount > 0 ? { otherTxtRecordCount } : {}),
+          },
           source: 'dns-txt-tls-rpt',
           observedAt,
           explanation: 'No TLS-RPT (v=TLSRPTv1) record found.',
@@ -100,7 +121,7 @@ export class TlsRptChecker implements DomainChecker {
               queryName,
               recordType: 'TXT',
               rcode: 'NOERROR',
-              answers: strings,
+              answers: matchingRecords,
               queriedAt: observedAt,
             },
           ],
@@ -123,7 +144,12 @@ export class TlsRptChecker implements DomainChecker {
         severity: validRua ? 'LOW' : 'MEDIUM',
         observedValue: tlsRpt.trim(),
         expectedCondition: 'v=TLSRPTv1 with valid mailto: or https:// rua= URI',
-        evidence: { record: tlsRpt.trim(), rua: ruaRaw, validRua },
+        evidence: {
+          record: tlsRpt.trim(),
+          rua: ruaRaw,
+          validRua,
+          ...(otherTxtRecordCount > 0 ? { otherTxtRecordCount } : {}),
+        },
         source: 'dns-txt-tls-rpt',
         observedAt,
         explanation: validRua

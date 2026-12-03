@@ -15,6 +15,46 @@ import {
   isDnsNotFoundError,
 } from './checker.constants';
 
+type BlocklistTargetSource = 'MX' | 'SPF';
+
+const MAX_MX_EXCHANGES = 3;
+const MAX_BLOCKLIST_TARGETS = 8;
+const PROVIDER_BATCH_SIZE = 3;
+
+function isValidIpv4(ip: string): boolean {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const num = Number(part);
+    return num >= 0 && num <= 255;
+  });
+}
+
+function extractDirectSpfIpv4s(txtRecords: string[][]): string[] {
+  const spfRecords = txtRecords
+    .map((parts) => parts.join('').trim())
+    .filter((record) => /^v=spf1(?:\s|$)/i.test(record));
+  if (spfRecords.length === 0) return [];
+
+  const ips: string[] = [];
+  const tokens = spfRecords[0].split(/\s+/).slice(1);
+  for (const token of tokens) {
+    const match = /^\+?ip4:(.+)$/i.exec(token);
+    if (!match) continue;
+    const raw = match[1].trim();
+    let candidate = raw;
+    if (raw.includes('/')) {
+      if (!raw.endsWith('/32')) continue;
+      candidate = raw.slice(0, -3);
+    }
+    if (isValidIpv4(candidate)) {
+      ips.push(candidate);
+    }
+  }
+  return ips;
+}
+
 @Injectable()
 export class BlocklistsChecker implements DomainChecker {
   readonly checkType = 'BLOCKLISTS' as const;
@@ -27,12 +67,12 @@ export class BlocklistsChecker implements DomainChecker {
   ) {}
 
   async execute(context: CheckerContext): Promise<CheckerResult> {
-    const ips: string[] = [];
+    const targetSources = new Map<string, BlocklistTargetSource>();
     let hasMxRecords = false;
     try {
       const mx = await this.dnsResolver.resolveMx(context.domain);
       const exchanges = mx
-        .slice(0, 3)
+        .slice(0, MAX_MX_EXCHANGES)
         .map((r) => r.exchange)
         .filter((ex) => Boolean(ex) && ex !== '.');
       hasMxRecords = exchanges.length > 0;
@@ -42,7 +82,11 @@ export class BlocklistsChecker implements DomainChecker {
         ),
       );
       for (const v4 of v4Lists) {
-        ips.push(...v4);
+        for (const ip of v4) {
+          if (isValidIpv4(ip) && !targetSources.has(ip)) {
+            targetSources.set(ip, 'MX');
+          }
+        }
       }
     } catch (error) {
       if (!isDnsNotFoundError(error)) {
@@ -69,7 +113,17 @@ export class BlocklistsChecker implements DomainChecker {
       // No MX records resolved
     }
 
-    if (!hasMxRecords) {
+    const txtRecords = await (
+      this.dnsResolver.resolveTxt?.(context.domain) ??
+      Promise.resolve([] as string[][])
+    ).catch(() => [] as string[][]);
+    for (const spfIp of extractDirectSpfIpv4s(txtRecords)) {
+      if (!targetSources.has(spfIp)) {
+        targetSources.set(spfIp, 'SPF');
+      }
+    }
+
+    if (!hasMxRecords && targetSources.size === 0) {
       return {
         checkType: this.checkType,
         category: 'DELIVERY',
@@ -93,11 +147,35 @@ export class BlocklistsChecker implements DomainChecker {
       };
     }
 
-    const uniqueIps = [...new Set(ips)].slice(0, 3);
-    const lookup = await this.blocklistProvider.checkDomain(
-      context.domain,
-      uniqueIps,
+    const uniqueIps = [...targetSources.keys()].slice(0, MAX_BLOCKLIST_TARGETS);
+    const chunks: string[][] = [];
+    if (uniqueIps.length <= PROVIDER_BATCH_SIZE) {
+      chunks.push(uniqueIps);
+    } else {
+      for (let i = 0; i < uniqueIps.length; i += PROVIDER_BATCH_SIZE) {
+        chunks.push(uniqueIps.slice(i, i + PROVIDER_BATCH_SIZE));
+      }
+    }
+
+    const lookups = await Promise.all(
+      chunks.map((chunk) =>
+        this.blocklistProvider.checkDomain(context.domain, chunk),
+      ),
     );
+    const primaryLookup = lookups[0];
+    const lookup = {
+      configuredProviders: [
+        ...new Set(lookups.flatMap((l) => l.configuredProviders)),
+      ],
+      results: lookups.flatMap((l) =>
+        l.results.map((r) => {
+          const source = targetSources.get(r.target);
+          return source ? { ...r, source } : r;
+        }),
+      ),
+      observedAt: primaryLookup.observedAt,
+      limitationNote: primaryLookup.limitationNote,
+    };
 
     if (
       lookup.configuredProviders.length === 0 ||
@@ -131,20 +209,23 @@ export class BlocklistsChecker implements DomainChecker {
     );
     const notListed = lookup.results.filter((r) => r.status === 'NOT_LISTED');
 
+    const scopeLimitation =
+      'Checks up to 8 IPv4 addresses (up to 3 mail servers and direct SPF IPv4 addresses, IPv4 only).';
+
     if (listed.length > 0) {
+      const limitationWithScope = `${lookup.limitationNote} ${scopeLimitation}`;
+
       return {
         checkType: this.checkType,
         category: 'DELIVERY',
         logicalStatus: 'FAIL',
         severity: 'CRITICAL',
-        observedValue: listed
-          .map((l) => `${l.target}@${l.provider}`)
-          .join(', '),
+        observedValue: `Listed on ${listed.length} of ${lookup.results.length} checks`,
         expectedCondition: 'Not listed on configured DNSBLs',
         evidence: {
           configuredProviders: lookup.configuredProviders,
           results: lookup.results,
-          limitation: lookup.limitationNote,
+          limitation: limitationWithScope,
         },
         source: lookup.configuredProviders.join(','),
         observedAt: lookup.observedAt,
@@ -184,13 +265,13 @@ export class BlocklistsChecker implements DomainChecker {
       category: 'DELIVERY',
       logicalStatus: 'PASS',
       severity: 'LOW',
-      observedValue: `not_listed (${notListed.length} check(s))`,
+      observedValue: `Not listed on any of the ${notListed.length} checks`,
       expectedCondition: 'Not listed on configured blocklists',
       evidence: {
         configuredProviders: lookup.configuredProviders,
         results: lookup.results,
         unavailableCount: unavailable.length,
-        limitation: lookup.limitationNote,
+        limitation: `${lookup.limitationNote} ${scopeLimitation}`,
       },
       source: lookup.configuredProviders.join(','),
       observedAt: lookup.observedAt,

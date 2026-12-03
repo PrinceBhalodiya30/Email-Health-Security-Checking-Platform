@@ -36,10 +36,10 @@ function AdminSidebarNav() {
       active: pathname === '/admin',
     },
     {
-      href: '/admin#users-table',
+      href: '/admin/users',
       label: 'Users & Roles',
       icon: Users,
-      active: false,
+      active: pathname === '/admin/users',
     },
     {
       href: '/admin/organisations',
@@ -125,9 +125,9 @@ export function AdminShell({
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-surface-subtle lg:flex-row">
+    <div className="flex min-h-screen flex-col bg-surface-subtle lg:h-screen lg:flex-row lg:overflow-hidden">
       {/* Left Sidebar (256px) */}
-      <aside className="flex w-full shrink-0 flex-col justify-between border-b border-outline-subtle bg-surface p-5 lg:min-h-screen lg:w-64 lg:border-b-0 lg:border-r">
+      <aside className="flex w-full shrink-0 flex-col justify-between border-b border-outline-subtle bg-surface p-5 lg:h-full lg:w-64 lg:overflow-y-auto lg:border-b-0 lg:border-r">
         <div className="flex flex-col gap-6">
           <div className="flex flex-col gap-2 px-1">
             <Link
@@ -163,8 +163,8 @@ export function AdminShell({
       </aside>
 
       {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 items-center justify-between gap-4 border-b border-outline-subtle bg-surface px-4 sm:px-8">
+      <div className="flex min-w-0 flex-1 flex-col lg:h-full lg:overflow-hidden">
+        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-outline-subtle bg-surface/95 px-4 backdrop-blur sm:px-8">
           <h1 className="font-display text-[18px] font-semibold text-on-surface">
             {title}
           </h1>
@@ -184,8 +184,10 @@ export function AdminShell({
           </div>
         </header>
 
-        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 p-4 sm:p-8">
-          {children({ user })}
+        <main className="flex-1 p-4 sm:p-8 lg:overflow-y-auto">
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+            {children({ user })}
+          </div>
         </main>
       </div>
     </div>

@@ -81,7 +81,7 @@ export function DashboardShell({
         const capabilityToken = getScanToken(pendingClaimScanId);
         if (!capabilityToken) {
           setPostAuthError(
-            'Could not auto-claim scan because the capability token was missing. Paste it manually on the Overview page.',
+            'Could not auto-claim scan because the browser access token was missing or expired.',
           );
           return;
         }
@@ -121,10 +121,10 @@ export function DashboardShell({
   }, [isLoading, isError, user, activeOrgId, router]);
 
   return (
-    <div className="flex min-h-screen flex-col bg-surface-subtle lg:flex-row">
+    <div className="flex min-h-screen flex-col bg-surface-subtle lg:h-screen lg:flex-row lg:overflow-hidden">
       {isAuthenticated && <DashboardSidebar />}
 
-      <main className="flex-1 px-4 py-8 sm:px-8">
+      <main className="flex-1 px-4 py-8 sm:px-8 lg:h-full lg:overflow-y-auto">
         <div className="mx-auto max-w-6xl space-y-4">
           {postAuthError && (
             <div

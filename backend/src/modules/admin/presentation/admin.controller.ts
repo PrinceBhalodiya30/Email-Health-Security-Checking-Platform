@@ -2,12 +2,14 @@ import {
   Body,
   Controller,
   Get,
+  Optional,
   Param,
   Patch,
   Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { QueueHealthService } from '../../../infrastructure/queue/queue-health.service';
 import { AuthenticatedContext } from '../../auth/domain/auth.types';
 import {
   AuthGuard,
@@ -26,7 +28,10 @@ import { AdminListQueryDto, AdminUpdateUserRoleDto } from './dto/admin.dto';
 @UseGuards(AuthGuard, CsrfGuard, PlatformRoleGuard)
 @RequirePlatformRole('ADMIN')
 export class AdminController {
-  constructor(private readonly adminService: AdminService) {}
+  constructor(
+    private readonly adminService: AdminService,
+    @Optional() private readonly queueHealthService?: QueueHealthService,
+  ) {}
 
   @Get('overview')
   @ApiOperation({ summary: 'Get platform-wide admin overview metrics' })
@@ -37,7 +42,12 @@ export class AdminController {
   @Get('users')
   @ApiOperation({ summary: 'List platform users (ADMIN only)' })
   listUsers(@Query() query: AdminListQueryDto) {
-    return this.adminService.listUsers(query.page, query.limit, query.search);
+    return this.adminService.listUsers(
+      query.page,
+      query.limit,
+      query.search,
+      query.role,
+    );
   }
 
   @Patch('users/:userId/role')
@@ -60,15 +70,44 @@ export class AdminController {
     );
   }
 
+  @Get('organisations/:organisationId')
+  @ApiOperation({
+    summary: 'Get organisation members, invites, and domains (ADMIN only)',
+  })
+  getOrganisationDetail(@Param('organisationId') organisationId: string) {
+    return this.adminService.getOrganisationDetail(organisationId);
+  }
+
   @Get('scans')
   @ApiOperation({ summary: 'List recent platform scans (ADMIN only)' })
   listScans(@Query() query: AdminListQueryDto) {
-    return this.adminService.listScans(query.page, query.limit);
+    return this.adminService.listScans(
+      query.page,
+      query.limit,
+      query.search,
+      query.status,
+      query.scope,
+    );
   }
 
   @Get('audit-logs')
   @ApiOperation({ summary: 'List recent platform audit logs (ADMIN only)' })
   listAuditLogs(@Query() query: AdminListQueryDto) {
-    return this.adminService.listAuditLogs(query.page, query.limit);
+    return this.adminService.listAuditLogs(
+      query.page,
+      query.limit,
+      query.search,
+      query.action,
+      query.entityType,
+    );
+  }
+
+  @Get('system/queues')
+  @ApiOperation({ summary: 'Inspect all BullMQ queues health (ADMIN only)' })
+  getSystemQueues() {
+    if (!this.queueHealthService) {
+      return { redisConnected: false, queues: [] };
+    }
+    return this.queueHealthService.getAllQueuesHealth();
   }
 }

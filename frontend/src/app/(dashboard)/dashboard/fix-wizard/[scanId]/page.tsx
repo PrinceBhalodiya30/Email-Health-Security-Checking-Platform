@@ -9,7 +9,7 @@ import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { useCreatePublicScanMutation } from '@/features/scanner/hooks/use-public-scan';
+import { useCreateOrgScanMutation } from '@/features/scanner/hooks/use-public-scan';
 import { ApiError, apiRequest } from '@/lib/api/client';
 
 interface FixPlanStep {
@@ -32,12 +32,15 @@ interface FixPlanView {
   steps: FixPlanStep[];
 }
 
-function FixWizardContent({ scanId }: Readonly<{ scanId: string }>) {
+function FixWizardContent({
+  scanId,
+  activeOrgId,
+}: Readonly<{ scanId: string; activeOrgId: string }>) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [rescanErr, setRescanErr] = useState<string | null>(null);
-  const rescanMutation = useCreatePublicScanMutation();
+  const rescanMutation = useCreateOrgScanMutation(activeOrgId);
 
   const planQuery = useQuery({
     queryKey: ['fix-plan', scanId],
@@ -105,9 +108,7 @@ function FixWizardContent({ scanId }: Readonly<{ scanId: string }>) {
               onClick={async () => {
                 setRescanErr(null);
                 try {
-                  const res = await rescanMutation.mutateAsync({
-                    domain: plan.domain,
-                  });
+                  const res = await rescanMutation.mutateAsync(plan.domain);
                   router.push(`/scans/${res.scanId}`);
                 } catch (err: unknown) {
                   setRescanErr(
@@ -252,7 +253,9 @@ export default function FixWizardPage() {
 
   return (
     <DashboardShell>
-      {() => <FixWizardContent scanId={scanId} />}
+      {({ activeOrgId }) => (
+        <FixWizardContent scanId={scanId} activeOrgId={activeOrgId} />
+      )}
     </DashboardShell>
   );
 }

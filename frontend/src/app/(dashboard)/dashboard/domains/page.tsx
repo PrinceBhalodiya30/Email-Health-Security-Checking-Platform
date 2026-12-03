@@ -1,13 +1,15 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Globe, Plus, Trash2 } from 'lucide-react';
+import { ArrowRight, Globe, Plus, Radar, Trash2 } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { useCreateOrgScanMutation } from '@/features/scanner/hooks/use-public-scan';
 import { apiRequest } from '@/lib/api/client';
 
 interface ManagedDomain {
@@ -24,11 +26,13 @@ interface ManagedDomain {
 }
 
 function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const [domainInput, setDomainInput] = useState('');
   const [dnsProvider, setDnsProvider] = useState('');
   const [mailProvider, setMailProvider] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const orgScanMutation = useCreateOrgScanMutation(activeOrgId);
 
   const domainsQuery = useQuery({
     queryKey: ['domains', activeOrgId],
@@ -94,9 +98,15 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
           </h2>
         </div>
 
-        {errorMsg && (
-          <div className="mt-3 rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container">
-            {errorMsg}
+        {(errorMsg || domainsQuery.error) && (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container"
+          >
+            {errorMsg ??
+              (domainsQuery.error instanceof Error
+                ? domainsQuery.error.message
+                : 'Unable to load domains.')}
           </div>
         )}
 
@@ -142,15 +152,25 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
               <tr>
                 <th className="px-5 py-3">Domain</th>
                 <th className="px-5 py-3">DNS Ownership</th>
+                <th className="px-5 py-3">Score / Grade</th>
                 <th className="px-5 py-3">Providers</th>
                 <th className="px-5 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-subtle">
-              {domains.length === 0 ? (
+              {domainsQuery.isLoading ? (
                 <tr>
                   <td
-                    colSpan={4}
+                    colSpan={5}
+                    className="px-5 py-10 text-center text-on-surface-muted"
+                  >
+                    Loading managed domains...
+                  </td>
+                </tr>
+              ) : domains.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={5}
                     className="px-5 py-10 text-center text-on-surface-muted"
                   >
                     No managed domains yet. Add your storefront domain above.
@@ -174,6 +194,11 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
                         {dom.isVerified ? 'Verified' : 'DNS TXT Required'}
                       </span>
                     </td>
+                    <td className="px-5 py-3.5 font-mono text-[12px] tabular-nums text-on-surface">
+                      {dom.currentScore !== null
+                        ? `${dom.currentScore}/100 (${dom.currentGrade ?? '—'})`
+                        : '—'}
+                    </td>
                     <td className="px-5 py-3.5 text-on-surface-subtle">
                       {[dom.dnsProvider, dom.mailProvider]
                         .filter(Boolean)
@@ -181,6 +206,29 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
                     </td>
                     <td className="px-5 py-3.5">
                       <div className="flex items-center justify-end gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={orgScanMutation.isPending}
+                          onClick={async () => {
+                            setErrorMsg(null);
+                            try {
+                              const res = await orgScanMutation.mutateAsync(
+                                dom.name,
+                              );
+                              router.push(`/scans/${res.scanId}`);
+                            } catch (err: unknown) {
+                              setErrorMsg(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Unable to start scan.',
+                              );
+                            }
+                          }}
+                        >
+                          <Radar className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Scan</span>
+                        </Button>
                         <Link href={`/dashboard/domains/${dom.id}`}>
                           <Button size="sm" variant="secondary">
                             <span>

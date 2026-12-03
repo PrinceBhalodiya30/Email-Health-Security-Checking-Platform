@@ -25,9 +25,25 @@
 ---
 
 ## 3. Deterministic Scoring (`SCANNER_RULES_VERSION = v1.0.0`)
-- **Weights:**
-  - `DELIVERY` (100 total): `MX` (40), `BLOCKLISTS` (35), `MTA_STS` (15), `TLS_RPT` (10)
-  - `SECURITY` (100 total): `DMARC` (30), `SPF` (25), `DKIM` (15), `DNSSEC` (10), `CAA` (5), `DOMAIN_EXPIRY` (5), `FORGOTTEN_SERVICES` (5), `LOOKALIKE_DOMAINS` (5)
+- **Weights & Category Mapping (`CHECK_WEIGHT_TABLE` in `scoring.service.ts`):**
+  - **Checks counting toward `DELIVERY` (`countsTowardDelivery: true`):**
+    - `MX`: maxScore `30`, warnRatio `0.6` (category: `DELIVERY`)
+    - `BLOCKLISTS`: maxScore `10`, warnRatio `0.5` (category: `DELIVERY`)
+    - `MTA_STS`: maxScore `5`, warnRatio `0.5` (category: `DELIVERY`, Extra protection)
+    - `TLS_RPT`: maxScore `3`, warnRatio `0.5` (category: `DELIVERY`, Extra protection)
+    - `DMARC`: maxScore `30`, warnRatio `0.5` (category: `SECURITY`, also counts toward `DELIVERY`)
+    - `SPF`: maxScore `25`, warnRatio `0.6` (category: `SECURITY`, also counts toward `DELIVERY`)
+    - `DKIM`: maxScore `20`, warnRatio `0.5` (category: `SECURITY`, also counts toward `DELIVERY`)
+  - **Checks counting toward `SECURITY` (`countsTowardSecurity: true`):**
+    - `DMARC`: maxScore `30`, warnRatio `0.5`
+    - `SPF`: maxScore `25`, warnRatio `0.6`
+    - `DKIM`: maxScore `20`, warnRatio `0.5`
+    - `DNSSEC`: maxScore `3`, warnRatio `0.5` (Extra protection)
+    - `CAA`: maxScore `2`, warnRatio `0.6` (Extra protection)
+    - `DOMAIN_EXPIRY`: maxScore `5`, warnRatio `0.4`
+    - `FORGOTTEN_SERVICES`: maxScore `5`, warnRatio `0.4`
+    - `LOOKALIKE_DOMAINS`: maxScore `5`, warnRatio `0.6`
+  - **Extra protection checks (shown in Extra protection UI section):** `CAA`, `DNSSEC`, `MTA_STS`, `TLS_RPT`.
 - **Exclusions:** `SKIPPED` (`NOT_ASSESSED`), `ERROR`, and `INFO` are excluded from both numerator and denominator.
 - **Sufficient Evidence Gate:** Requires at least 2 core checks (`MX`, `SPF`, `DMARC`) assessed to compute `scoreTotal` and `grade`; otherwise `scoreTotal = null` and `status = 'PARTIAL'` (or `'FAILED'` if 0 checks assessed).
 - **Grades:** Matches PostgreSQL `grade_for_score()`: `>=90 A`, `>=80 B`, `>=70 C`, `>=60 D`, `>=50 E`, `<50 F`.

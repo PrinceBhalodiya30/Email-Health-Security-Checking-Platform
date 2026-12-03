@@ -31,6 +31,35 @@ export class AdminListQueryDto {
   @IsString()
   @MaxLength(120)
   search?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  action?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  entityType?: string;
+
+  @ApiPropertyOptional({ enum: ['USER', 'ADMIN'] })
+  @IsOptional()
+  @IsIn(['USER', 'ADMIN'])
+  role?: 'USER' | 'ADMIN';
+
+  @ApiPropertyOptional({
+    enum: ['QUEUED', 'RUNNING', 'COMPLETE', 'PARTIAL', 'FAILED'],
+  })
+  @IsOptional()
+  @IsIn(['QUEUED', 'RUNNING', 'COMPLETE', 'PARTIAL', 'FAILED'])
+  status?: 'QUEUED' | 'RUNNING' | 'COMPLETE' | 'PARTIAL' | 'FAILED';
+
+  @ApiPropertyOptional({ enum: ['anonymous', 'organisation'] })
+  @IsOptional()
+  @IsIn(['anonymous', 'organisation'])
+  scope?: 'anonymous' | 'organisation';
 }
 
 export class AdminUpdateUserRoleDto {

@@ -138,12 +138,20 @@ function NotificationsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>
         </p>
       </div>
 
-      {actionError && (
+      {(actionError ||
+        alertsQuery.error ||
+        prefsQuery.error ||
+        logsQuery.error) && (
         <div
           role="alert"
           className="rounded-lg border border-error/30 bg-error-container p-3 text-[13px] font-medium text-on-error-container"
         >
-          {actionError}
+          {actionError ??
+            ((alertsQuery.error ?? prefsQuery.error ?? logsQuery.error) instanceof
+            Error
+              ? (alertsQuery.error ?? prefsQuery.error ?? logsQuery.error)
+                  ?.message
+              : 'Unable to load notifications data.')}
         </div>
       )}
 
@@ -276,10 +284,57 @@ function NotificationsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>
                         <span className="text-on-surface-muted">
                           Loading alert details...
                         </span>
+                      ) : alertDetailQuery.error ? (
+                        <span className="text-error">
+                          {alertDetailQuery.error instanceof Error
+                            ? alertDetailQuery.error.message
+                            : 'Unable to load alert details.'}
+                        </span>
                       ) : alertDetailQuery.data ? (
-                        <pre className="overflow-x-auto font-mono text-on-surface">
-                          {JSON.stringify(alertDetailQuery.data, null, 2)}
-                        </pre>
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            <div>
+                              <span className="font-semibold text-on-surface-muted">
+                                Severity:{' '}
+                              </span>
+                              <span className="font-mono text-on-surface">
+                                {alertDetailQuery.data.severity}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="font-semibold text-on-surface-muted">
+                                Type:{' '}
+                              </span>
+                              <span className="font-mono text-on-surface">
+                                {alertDetailQuery.data.type}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="font-semibold text-on-surface-muted">
+                                Status:{' '}
+                              </span>
+                              <span className="font-mono text-on-surface">
+                                {alertDetailQuery.data.status}
+                              </span>
+                            </div>
+                          </div>
+                          {alertDetailQuery.data.metadata &&
+                            Object.keys(alertDetailQuery.data.metadata).length >
+                              0 && (
+                              <details className="pt-1">
+                                <summary className="cursor-pointer font-medium text-primary hover:underline">
+                                  Technical details
+                                </summary>
+                                <pre className="mt-2 overflow-x-auto rounded border border-outline bg-surface p-2.5 font-mono text-on-surface-subtle">
+                                  {JSON.stringify(
+                                    alertDetailQuery.data.metadata,
+                                    null,
+                                    2,
+                                  )}
+                                </pre>
+                              </details>
+                            )}
+                        </div>
                       ) : null}
                     </div>
                   )}
@@ -290,37 +345,43 @@ function NotificationsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>
         </div>
       )}
 
-      {tab === 'preferences' && prefs && (
+      {tab === 'preferences' && (
         <Card className="space-y-4">
           <h2 className="text-[16px] font-semibold text-on-surface">
             Email Alert Preferences
           </h2>
-          {(
-            [
-              ['emailEnabled', 'Email Notifications Enabled'],
-              ['criticalAlerts', 'Critical & High Security Alerts'],
-              ['warningAlerts', 'Warning & Configuration Drift Alerts'],
-              ['dailySummary', 'Daily Monitoring Summary'],
-              ['weeklySummary', 'Weekly Posture Digest'],
-            ] as const
-          ).map(([field, label]) => (
-            <label
-              key={field}
-              className="flex items-center justify-between rounded-lg border border-outline-subtle px-4 py-3 cursor-pointer"
-            >
-              <span className="text-[14px] font-medium text-on-surface">
-                {label}
-              </span>
-              <input
-                type="checkbox"
-                checked={prefs[field]}
-                onChange={(e) =>
-                  updatePrefMutation.mutate({ [field]: e.target.checked })
-                }
-                className="h-4 w-4 accent-primary"
-              />
-            </label>
-          ))}
+          {prefsQuery.isLoading ? (
+            <p className="text-[13px] text-on-surface-muted">
+              Loading notification preferences...
+            </p>
+          ) : prefs ? (
+            (
+              [
+                ['emailEnabled', 'Email Notifications Enabled'],
+                ['criticalAlerts', 'Critical & High Security Alerts'],
+                ['warningAlerts', 'Warning & Configuration Drift Alerts'],
+                ['dailySummary', 'Daily Monitoring Summary'],
+                ['weeklySummary', 'Weekly Posture Digest'],
+              ] as const
+            ).map(([field, label]) => (
+              <label
+                key={field}
+                className="flex items-center justify-between rounded-lg border border-outline-subtle px-4 py-3 cursor-pointer"
+              >
+                <span className="text-[14px] font-medium text-on-surface">
+                  {label}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={prefs[field]}
+                  onChange={(e) =>
+                    updatePrefMutation.mutate({ [field]: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-primary"
+                />
+              </label>
+            ))
+          ) : null}
         </Card>
       )}
 
@@ -335,7 +396,16 @@ function NotificationsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-subtle">
-              {logs.length === 0 ? (
+              {logsQuery.isLoading ? (
+                <tr>
+                  <td
+                    colSpan={3}
+                    className="px-5 py-8 text-center text-on-surface-muted"
+                  >
+                    Loading delivery history...
+                  </td>
+                </tr>
+              ) : logs.length === 0 ? (
                 <tr>
                   <td
                     colSpan={3}

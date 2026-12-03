@@ -49,6 +49,11 @@ const STATUS_STYLE: Record<
     dot: 'bg-unassessed',
     label: 'NOT ASSESSED',
   },
+  INFO: {
+    container: 'bg-primary-container text-on-primary-container',
+    dot: 'bg-primary',
+    label: 'INFO',
+  },
   QUEUED: {
     container: 'bg-primary-container text-on-primary-container',
     dot: 'bg-primary',

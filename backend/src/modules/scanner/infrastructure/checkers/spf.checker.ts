@@ -4,6 +4,10 @@ import {
   DnsResolver,
 } from '../../../../infrastructure/dns/dns-resolver.interface';
 import { DomainChecker } from '../../domain/checker.interface';
+import {
+  detectSpfSenders,
+  MANAGED_SENDER_PLATFORMS,
+} from '../../domain/sender-platforms';
 import { CheckerContext, CheckerResult } from '../../domain/scanner.types';
 import {
   DOMAIN_CHECKER_VERSION,
@@ -26,7 +30,7 @@ const SPF_TOKEN_PATTERNS: RegExp[] = [
   /^exp=\S+$/,
 ];
 
-const MAX_SPF_DEPTH = 6;
+const MAX_SPF_DEPTH = 10;
 const MAX_SPF_EVALUATED_LOOKUPS = 15;
 
 interface SpfRecursiveState {
@@ -175,6 +179,9 @@ export class SpfChecker implements DomainChecker {
       } = parseSpfTokens(tokens);
 
       const detectedSenders = this.detectSenders(includes);
+      const managedSenders = detectedSenders.filter((sender) =>
+        MANAGED_SENDER_PLATFORMS.has(sender),
+      );
 
       if (invalidTokens.length > 0) {
         return {
@@ -189,6 +196,7 @@ export class SpfChecker implements DomainChecker {
             invalidTokens,
             lookupCount,
             detectedSenders,
+            managedSenders,
           },
           source: resolverSource,
           observedAt,
@@ -208,7 +216,13 @@ export class SpfChecker implements DomainChecker {
           severity: 'CRITICAL',
           observedValue: raw,
           expectedCondition: 'SPF should end with -all or ~all, never +all',
-          evidence: { spfRecords, allQualifier, lookupCount, detectedSenders },
+          evidence: {
+            spfRecords,
+            allQualifier,
+            lookupCount,
+            detectedSenders,
+            managedSenders,
+          },
           source: resolverSource,
           observedAt,
           explanation:
@@ -262,6 +276,7 @@ export class SpfChecker implements DomainChecker {
             totalLookupCount: state.totalLookupCount,
             loopChain: state.loopChain,
             detectedSenders,
+            managedSenders,
           },
           source: resolverSource,
           observedAt,
@@ -290,6 +305,7 @@ export class SpfChecker implements DomainChecker {
             evaluatedDomains: state.evaluatedDomains,
             truncatedAtLimit: state.truncatedAtLimit,
             detectedSenders,
+            managedSenders,
           },
           source: resolverSource,
           observedAt,
@@ -317,6 +333,7 @@ export class SpfChecker implements DomainChecker {
             voidLookupCount: state.voidLookupCount,
             evaluatedDomains: state.evaluatedDomains,
             detectedSenders,
+            managedSenders,
           },
           source: resolverSource,
           observedAt,
@@ -343,6 +360,7 @@ export class SpfChecker implements DomainChecker {
             totalLookupCount: state.totalLookupCount,
             evaluatedDomains: state.evaluatedDomains,
             detectedSenders,
+            managedSenders,
           },
           source: resolverSource,
           observedAt,
@@ -393,6 +411,7 @@ export class SpfChecker implements DomainChecker {
           macroTargetsSkipped: state.macroTargetsSkipped,
           truncatedAtLimit: state.truncatedAtLimit,
           detectedSenders,
+          managedSenders,
         },
         source: resolverSource,
         observedAt,
@@ -444,16 +463,7 @@ export class SpfChecker implements DomainChecker {
   }
 
   private detectSenders(includes: string[]): string[] {
-    const senders = new Set<string>();
-    for (const inc of includes) {
-      const lower = inc.toLowerCase();
-      if (lower.includes('google.com')) senders.add('google');
-      if (lower.includes('outlook.com')) senders.add('microsoft365');
-      if (lower.includes('amazonses.com')) senders.add('amazon_ses');
-      if (lower.includes('sendgrid.net')) senders.add('sendgrid');
-      if (lower.includes('mailgun.org')) senders.add('mailgun');
-    }
-    return [...senders];
+    return detectSpfSenders(includes);
   }
 
   private async evaluateSpfTargets(

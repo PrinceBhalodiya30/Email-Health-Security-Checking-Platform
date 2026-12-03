@@ -191,6 +191,10 @@ export class BasicRecommendationEngine {
       if (recommendation) {
         recommendations.push(recommendation);
       }
+      const dmarcRuaTip = this.buildDmarcRuaOptionalTip(check);
+      if (dmarcRuaTip) {
+        recommendations.push(dmarcRuaTip);
+      }
     }
 
     const mxFailed = checks.some(
@@ -237,6 +241,47 @@ export class BasicRecommendationEngine {
     };
   }
 
+  private buildDmarcRuaOptionalTip(
+    check: BasicRecommendationCheckInput,
+  ): BasicRecommendation | null {
+    if (check.checkType !== 'DMARC') {
+      return null;
+    }
+    if (check.status !== 'PASS' && check.status !== 'WARN') {
+      return null;
+    }
+    const tags =
+      check.evidence &&
+      typeof check.evidence.tags === 'object' &&
+      check.evidence.tags !== null
+        ? (check.evidence.tags as Record<string, unknown>)
+        : null;
+    const hasRua = typeof tags?.rua === 'string' && tags.rua.trim().length > 0;
+    const needsRuaTip =
+      check.recommendationCode === 'ADD_DMARC_RUA' ||
+      (tags !== null && !hasRua);
+
+    if (!needsRuaTip) {
+      return null;
+    }
+
+    return {
+      title: 'Add a DMARC reporting address (optional)',
+      affectedCheck: 'DMARC',
+      reason:
+        'Without a reporting address (rua=), you will not receive reports showing who is sending email as your domain.',
+      observedEvidence: check.observedValue,
+      severity: 'LOW',
+      suggestedAction:
+        'Add rua=mailto:dmarc@yourdomain.com to your _dmarc TXT record if you want reports about who is sending email as your domain. Adding one is optional.',
+      expectedBenefit:
+        'Lets inbox providers send you reports about who is sending email using your domain.',
+      limitationsOrPrerequisites:
+        'Optional — your DMARC protection still works without a reporting address.',
+      assessmentRequired: false,
+    };
+  }
+
   private sortRecommendations(
     recommendations: BasicRecommendation[],
     mxFailed: boolean,
@@ -268,10 +313,15 @@ export class BasicRecommendationEngine {
     optionalExtras: BasicRecommendation[];
   } {
     const all = this.generate(checks, findings);
+    const isDmarcRuaTip = (r: BasicRecommendation) =>
+      r.affectedCheck === 'DMARC' &&
+      r.title === 'Add a DMARC reporting address (optional)';
     return {
-      mainFixes: all.filter((r) => MAIN_FIX_CHECKS.has(r.affectedCheck)),
-      optionalExtras: all.filter((r) =>
-        OPTIONAL_EXTRA_CHECKS.has(r.affectedCheck),
+      mainFixes: all.filter(
+        (r) => MAIN_FIX_CHECKS.has(r.affectedCheck) && !isDmarcRuaTip(r),
+      ),
+      optionalExtras: all.filter(
+        (r) => OPTIONAL_EXTRA_CHECKS.has(r.affectedCheck) || isDmarcRuaTip(r),
       ),
     };
   }

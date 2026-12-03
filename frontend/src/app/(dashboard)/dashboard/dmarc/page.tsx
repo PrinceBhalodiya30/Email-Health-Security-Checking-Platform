@@ -112,8 +112,9 @@ function DmarcReportsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>)
             DMARC Aggregate Reports
           </h1>
           <p className="mt-1 text-[14px] text-on-surface-subtle">
-            Upload `.xml` or `.xml.gz` DMARC aggregate reports for verified
-            domains to monitor sender alignment.
+            Upload <code className="font-mono text-[13px]">.xml</code> or{' '}
+            <code className="font-mono text-[13px]">.xml.gz</code> DMARC
+            aggregate reports for verified domains to monitor sender alignment.
           </p>
         </div>
 
@@ -133,7 +134,24 @@ function DmarcReportsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>)
         )}
       </div>
 
-      {verifiedDomains.length === 0 ? (
+      {domainsQuery.error && (
+        <div
+          role="alert"
+          className="rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container"
+        >
+          {domainsQuery.error instanceof Error
+            ? domainsQuery.error.message
+            : 'Unable to load domains.'}
+        </div>
+      )}
+
+      {domainsQuery.isLoading ? (
+        <Card>
+          <p className="text-[14px] text-on-surface-muted">
+            Loading verified domains...
+          </p>
+        </Card>
+      ) : verifiedDomains.length === 0 ? (
         <Card>
           <p className="text-[14px] text-on-surface-subtle">
             No DNS-verified domains yet. Verify a domain under{' '}
@@ -143,6 +161,25 @@ function DmarcReportsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>)
         </Card>
       ) : (
         <>
+          <div className="flex items-start gap-2.5 rounded-xl border border-outline-subtle bg-surface-subtle p-4 text-[13px] text-on-surface-subtle">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-on-surface">
+                How to receive DMARC aggregate reports
+              </p>
+              <p className="mt-0.5">
+                Add{' '}
+                <code className="font-mono text-[12px]">
+                  rua=mailto:dmarc@yourdomain.com
+                </code>{' '}
+                to your <code className="font-mono text-[12px]">_dmarc</code>{' '}
+                DNS TXT record. Inbox providers like Gmail and Microsoft send
+                daily <code className="font-mono text-[12px]">.xml.gz</code>{' '}
+                reports there, which you can upload below.
+              </p>
+            </div>
+          </div>
+
           <Card>
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-2.5">
@@ -190,7 +227,22 @@ function DmarcReportsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>)
             )}
           </Card>
 
-          {summary && (
+          {summaryQuery.isLoading ? (
+            <Card>
+              <p className="text-[13px] text-on-surface-muted">
+                Loading DMARC summary...
+              </p>
+            </Card>
+          ) : summaryQuery.error ? (
+            <div
+              role="alert"
+              className="rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container"
+            >
+              {summaryQuery.error instanceof Error
+                ? summaryQuery.error.message
+                : 'Unable to load DMARC summary.'}
+            </div>
+          ) : summary ? (
             <>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <Card>
@@ -293,7 +345,7 @@ function DmarcReportsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>)
                 <span>{summary.limitation}</span>
               </div>
             </>
-          )}
+          ) : null}
         </>
       )}
     </div>

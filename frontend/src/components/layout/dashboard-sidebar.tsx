@@ -47,7 +47,7 @@ export function DashboardSidebar() {
     '';
 
   return (
-    <aside className="flex w-full flex-col justify-between border-b border-outline-subtle bg-surface lg:w-64 lg:shrink-0 lg:border-b-0 lg:border-r">
+    <aside className="flex w-full flex-col justify-between border-b border-outline-subtle bg-surface lg:h-full lg:w-64 lg:shrink-0 lg:overflow-y-auto lg:border-b-0 lg:border-r">
       <div>
         <div className="flex h-16 items-center gap-2.5 border-b border-outline-subtle px-5">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-on-primary">

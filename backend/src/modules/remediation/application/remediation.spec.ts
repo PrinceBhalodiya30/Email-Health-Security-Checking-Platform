@@ -550,5 +550,32 @@ describe('Phase 6 Remediation, Fix Wizard, Fix Pack, and Report History', () => 
       expect(queryArg.skip).toBe(0);
       expect(queryArg.take).toBe(10);
     });
+
+    it('routes PASS DMARC without rua (ADD_DMARC_RUA) to optionalExtras only, leaving mainFixes empty', () => {
+      const localEngine = new BasicRecommendationEngine();
+      const split = localEngine.generateSplit([
+        {
+          checkType: 'DMARC',
+          status: 'PASS',
+          summary: 'DMARC enforcement is active with policy p=reject.',
+          observedValue: 'v=DMARC1; p=reject',
+          recommendationCode: 'ADD_DMARC_RUA',
+          evidence: {
+            raw: 'v=DMARC1; p=reject',
+            tags: { v: 'DMARC1', p: 'reject' },
+            policy: 'reject',
+            enforced: true,
+          },
+        },
+      ]);
+
+      expect(split.mainFixes).toHaveLength(0);
+      expect(split.optionalExtras).toHaveLength(1);
+      expect(split.optionalExtras[0]).toMatchObject({
+        affectedCheck: 'DMARC',
+        severity: 'LOW',
+        title: 'Add a DMARC reporting address (optional)',
+      });
+    });
   });
 });

@@ -27,6 +27,25 @@ export function removeScanToken(scanId: string): void {
   window.sessionStorage.removeItem(`${STORAGE_PREFIX}${scanId}`);
 }
 
+export function listStoredScanTokens(): Array<{ scanId: string; token: string }> {
+  if (typeof window === 'undefined') {
+    return [];
+  }
+  const items: Array<{ scanId: string; token: string }> = [];
+  for (let i = 0; i < window.localStorage.length; i += 1) {
+    const key = window.localStorage.key(i);
+    if (!key || !key.startsWith(STORAGE_PREFIX)) {
+      continue;
+    }
+    const scanId = key.slice(STORAGE_PREFIX.length);
+    const token = window.localStorage.getItem(key);
+    if (scanId && token) {
+      items.push({ scanId, token });
+    }
+  }
+  return items;
+}
+
 export function savePendingClaimScan(scanId: string): void {
   if (typeof window === 'undefined') {
     return;

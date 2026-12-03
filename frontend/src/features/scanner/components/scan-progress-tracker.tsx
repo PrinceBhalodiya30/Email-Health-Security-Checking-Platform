@@ -1,5 +1,6 @@
 'use client';
 
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,16 +11,22 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button, getButtonClassName } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { useAuthSession } from '@/features/auth/use-auth';
 import {
   usePublicScanStatusQuery,
   useRevokePublicScanMutation,
 } from '@/features/scanner/hooks/use-public-scan';
-import { ApiError } from '@/lib/api/client';
-import { getScanToken } from '@/lib/auth/scan-token-store';
+import { ApiError, apiRequest } from '@/lib/api/client';
+import {
+  clearPendingClaimScan,
+  getPendingClaimScan,
+  getScanToken,
+  removeScanToken,
+} from '@/lib/auth/scan-token-store';
 import { DIAGNOSTIC_CHECKS } from '@/lib/constants/checks';
 
 type CheckStepState = 'done' | 'active' | 'waiting';
@@ -58,7 +65,10 @@ function getCheckStepLabel(state: CheckStepState) {
 
 export function ScanProgressTracker({ scanId }: Readonly<{ scanId: string }>) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [token, setToken] = useState<string | null | undefined>(undefined);
+  const claimingRef = useRef(false);
+  const authQuery = useAuthSession();
 
   useEffect(() => {
     setToken(getScanToken(scanId));
@@ -69,10 +79,48 @@ export function ScanProgressTracker({ scanId }: Readonly<{ scanId: string }>) {
 
   useEffect(() => {
     const status = statusQuery.data?.status;
-    if (status === 'COMPLETE' || status === 'PARTIAL') {
-      router.replace(`/scans/${scanId}/report`);
+    if (status !== 'COMPLETE' && status !== 'PARTIAL') {
+      return;
     }
-  }, [statusQuery.data?.status, router, scanId]);
+
+    const pendingClaim = getPendingClaimScan();
+    const activeOrgId =
+      authQuery.data?.activeOrganisationId ??
+      authQuery.data?.defaultOrganisationId ??
+      authQuery.data?.memberships?.[0]?.organisationId ??
+      '';
+
+    if (pendingClaim === scanId && token && activeOrgId && !claimingRef.current) {
+      claimingRef.current = true;
+      clearPendingClaimScan();
+      void (async () => {
+        try {
+          await apiRequest(`/scans/${encodeURIComponent(scanId)}/claim`, {
+            method: 'POST',
+            body: {
+              capabilityToken: token,
+              organisationId: activeOrgId,
+            },
+          });
+          removeScanToken(scanId);
+          await queryClient.invalidateQueries({ queryKey: ['scans'] });
+          router.replace(`/dashboard/scans/${scanId}`);
+        } catch {
+          router.replace(`/scans/${scanId}/report`);
+        }
+      })();
+      return;
+    }
+
+    router.replace(`/scans/${scanId}/report`);
+  }, [
+    statusQuery.data?.status,
+    authQuery.data,
+    token,
+    router,
+    queryClient,
+    scanId,
+  ]);
 
   if (token === undefined) {
     return (
@@ -217,7 +265,11 @@ export function ScanProgressTracker({ scanId }: Readonly<{ scanId: string }>) {
 
         {isFailed && (
           <div className="mt-5 rounded-lg border border-error/30 bg-error-container p-4 text-[14px] text-on-error-container">
-            <p className="font-semibold">Scan could not complete</p>
+            <p className="font-semibold">
+              {data?.failureReason?.toLowerCase().includes("doesn't exist")
+                ? "This domain doesn't exist"
+                : 'Scan could not complete'}
+            </p>
             <p className="mt-1">
               {data?.failureReason ??
                 'The background scanner encountered an error.'}
@@ -305,6 +357,10 @@ export function ScanProgressTracker({ scanId }: Readonly<{ scanId: string }>) {
           });
         })()}
       </div>
+
+      <p className="mt-4 text-center text-[12px] text-on-surface-muted">
+        Your report will also include Domain Basics (web IPv4/IPv6 and nameserver hosting details) for quick context.
+      </p>
     </div>
   );
 }

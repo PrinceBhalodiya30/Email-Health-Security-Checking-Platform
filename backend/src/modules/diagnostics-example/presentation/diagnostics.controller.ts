@@ -6,8 +6,15 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { AuthGuard } from '../../auth/presentation/guards/auth.guard';
+import { CsrfGuard } from '../../auth/presentation/guards/csrf.guard';
+import {
+  PlatformRoleGuard,
+  RequirePlatformRole,
+} from '../../auth/presentation/guards/platform-role.guard';
 import { EnqueueDiagnosticsPingUseCase } from '../application/enqueue-diagnostics-ping.use-case';
 import {
   GetQueueHealthUseCase,
@@ -19,6 +26,8 @@ import { EnqueuePingDto } from './dto/enqueue-ping.dto';
 
 @ApiTags('diagnostics')
 @Controller('diagnostics')
+@UseGuards(AuthGuard, CsrfGuard, PlatformRoleGuard)
+@RequirePlatformRole('ADMIN')
 export class DiagnosticsController {
   constructor(
     private readonly enqueuePingUseCase: EnqueueDiagnosticsPingUseCase,

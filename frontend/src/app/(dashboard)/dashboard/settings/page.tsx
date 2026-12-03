@@ -251,9 +251,20 @@ function SettingsContent({
         </p>
       </div>
 
-      {errMsg && (
-        <div className="rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container">
-          {errMsg}
+      {(errMsg ||
+        sessionsQuery.error ||
+        membersQuery.error ||
+        invitationsQuery.error) && (
+        <div
+          role="alert"
+          className="rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container"
+        >
+          {errMsg ??
+            ((sessionsQuery.error ?? membersQuery.error ?? invitationsQuery.error) instanceof
+            Error
+              ? (sessionsQuery.error ?? membersQuery.error ?? invitationsQuery.error)
+                  ?.message
+              : 'Unable to load settings data.')}
         </div>
       )}
       {statusMsg && (
@@ -298,7 +309,16 @@ function SettingsContent({
           Active Sessions
         </h2>
         <div className="mt-3 space-y-2">
-          {sessions.map((s) => (
+          {sessionsQuery.isLoading ? (
+            <p className="text-[13px] text-on-surface-muted">
+              Loading active sessions...
+            </p>
+          ) : sessions.length === 0 ? (
+            <p className="text-[13px] text-on-surface-muted">
+              No active sessions found.
+            </p>
+          ) : (
+            sessions.map((s) => (
             <div
               key={s.id}
               className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-subtle px-4 py-2.5 text-[13px]"
@@ -326,7 +346,8 @@ function SettingsContent({
                 </Button>
               )}
             </div>
-          ))}
+            ))
+          )}
         </div>
       </Card>
 
@@ -336,7 +357,16 @@ function SettingsContent({
           Organisation Members
         </h2>
         <div className="mt-3 space-y-2">
-          {members.map((m) => (
+          {membersQuery.isLoading ? (
+            <p className="text-[13px] text-on-surface-muted">
+              Loading organisation members...
+            </p>
+          ) : members.length === 0 ? (
+            <p className="text-[13px] text-on-surface-muted">
+              No members found.
+            </p>
+          ) : (
+            members.map((m) => (
             <div
               key={m.id}
               className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-subtle px-4 py-2.5 text-[13px]"
@@ -402,7 +432,8 @@ function SettingsContent({
                   )}
               </div>
             </div>
-          ))}
+            ))
+          )}
         </div>
 
         {canManageTeam && (
@@ -456,6 +487,11 @@ function SettingsContent({
                       <span className="ml-2 font-mono text-[11px] text-on-surface-muted">
                         {inv.role}
                       </span>
+                      {inv.expiresAt && (
+                        <span className="ml-2 text-[11px] text-on-surface-muted">
+                          · Expires {new Date(inv.expiresAt).toLocaleDateString()}
+                        </span>
+                      )}
                     </div>
                     <Button
                       size="sm"

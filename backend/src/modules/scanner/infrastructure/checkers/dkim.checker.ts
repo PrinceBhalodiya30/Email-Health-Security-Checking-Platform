@@ -5,6 +5,7 @@ import {
   DnsResolver,
 } from '../../../../infrastructure/dns/dns-resolver.interface';
 import { DomainChecker } from '../../domain/checker.interface';
+import { SENDER_PLATFORMS } from '../../domain/sender-platforms';
 import {
   CheckerContext,
   CheckerResult,
@@ -20,82 +21,7 @@ const MAX_DKIM_SELECTORS = 20;
 const MAX_SPF_INCLUDE_DEPTH = 6;
 const MAX_SPF_INCLUDE_LOOKUPS = 15;
 
-const SPF_SENDER_SELECTOR_MAP: Array<{
-  platform: string;
-  pattern: RegExp;
-  selectors: string[];
-}> = [
-  {
-    platform: 'Shopify',
-    pattern: /shopify/i,
-    selectors: ['dkim', 's1', 's2', 'shopify'],
-  },
-  {
-    platform: 'Klaviyo',
-    pattern: /klaviyo/i,
-    selectors: ['kl', 'kl2', 'k1', 'k2', 's1', 's2'],
-  },
-  {
-    platform: 'SendGrid',
-    pattern: /sendgrid/i,
-    selectors: ['s1', 's2', 'smtpapi'],
-  },
-  {
-    platform: 'Mailchimp',
-    pattern: /mcsv\.net|rsgsv\.net|mcdlv\.net|mailchimp/i,
-    selectors: ['k1', 'k2', 'k3'],
-  },
-  {
-    platform: 'Microsoft 365',
-    pattern: /protection\.outlook\.com|outlook\.com/i,
-    selectors: ['selector1', 'selector2'],
-  },
-  {
-    platform: 'Google Workspace',
-    pattern: /_spf\.google\.com|google\.com/i,
-    selectors: ['google'],
-  },
-  {
-    platform: 'Proofpoint',
-    pattern: /pphosted\.com|ppe-hosted\.com/i,
-    selectors: [],
-  },
-  {
-    platform: 'Mimecast',
-    pattern: /mimecast/i,
-    selectors: [],
-  },
-  {
-    platform: 'Salesforce',
-    pattern: /salesforce\.com/i,
-    selectors: [],
-  },
-  {
-    platform: 'Mandrill',
-    pattern: /mandrillapp\.com/i,
-    selectors: [],
-  },
-  {
-    platform: 'Mailgun',
-    pattern: /mailgun\.org/i,
-    selectors: [],
-  },
-  {
-    platform: 'Amazon SES',
-    pattern: /amazonses\.com/i,
-    selectors: [],
-  },
-  {
-    platform: 'Zendesk',
-    pattern: /zendesk\.com/i,
-    selectors: [],
-  },
-  {
-    platform: 'Postmark',
-    pattern: /postmarkapp\.com|mtasv\.net/i,
-    selectors: [],
-  },
-];
+const SPF_SENDER_SELECTOR_MAP = SENDER_PLATFORMS;
 
 interface EvaluatedSpfInclude {
   domain: string;

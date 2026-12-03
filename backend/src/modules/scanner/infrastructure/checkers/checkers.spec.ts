@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+﻿import { ConfigService } from '@nestjs/config';
 import {
   DnsLookupError,
   DnsResolver,
@@ -385,6 +385,77 @@ describe('Scanner Checkers', () => {
       }),
     ).execute(ctx);
     expect(tlsFail.logicalStatus).toBe('FAIL');
+
+    const tlsUnrelatedTxt = await new TlsRptChecker(
+      makeDns({
+        resolveMx: jest
+          .fn()
+          .mockResolvedValue([{ exchange: 'mx.example.com', priority: 10 }]),
+        resolveTxt: jest
+          .fn()
+          .mockResolvedValue([
+            ['v=spf1 include:_spf.example.com ~all'],
+            ['v=DMARC1; p=reject; rua=mailto:dmarc@example.com'],
+            ['v=BIMI1; l=https://example.com/logo.svg'],
+          ]),
+      }),
+    ).execute(ctx);
+    expect(tlsUnrelatedTxt.logicalStatus).toBe('WARNING');
+    expect(tlsUnrelatedTxt.evidence).toEqual({
+      records: [],
+      otherTxtRecordCount: 3,
+    });
+    expect(JSON.stringify(tlsUnrelatedTxt.evidence)).not.toContain('v=spf1');
+    expect(JSON.stringify(tlsUnrelatedTxt.evidence)).not.toContain('v=DMARC1');
+    expect(JSON.stringify(tlsUnrelatedTxt.evidence)).not.toContain('v=BIMI1');
+
+    const tlsMixedTxt = await new TlsRptChecker(
+      makeDns({
+        resolveMx: jest
+          .fn()
+          .mockResolvedValue([{ exchange: 'mx.example.com', priority: 10 }]),
+        resolveTxt: jest
+          .fn()
+          .mockResolvedValue([
+            ['v=spf1 include:_spf.example.com ~all'],
+            ['v=TLSRPTv1; rua=mailto:tls@example.com'],
+          ]),
+      }),
+    ).execute(ctx);
+    expect(tlsMixedTxt.logicalStatus).toBe('PASS');
+    expect(tlsMixedTxt.evidence).toEqual({
+      record: 'v=TLSRPTv1; rua=mailto:tls@example.com',
+      rua: 'mailto:tls@example.com',
+      validRua: true,
+      otherTxtRecordCount: 1,
+    });
+
+    const spfMulti = await new SpfChecker(
+      makeDns({
+        resolveTxt: jest
+          .fn()
+          .mockImplementation((domain: string) =>
+            domain === 'example.com'
+              ? Promise.resolve([
+                  [
+                    'v=spf1 include:shops.shopify.com include:spf.klaviyo.com include:_spf.google.com include:custom-relay.example.net include:%{i}._spf.unknown.example include:%{ir}.%{v}.%{d}.spf.has.pphosted.com ~all',
+                  ],
+                ])
+              : Promise.resolve([['v=spf1 ~all']]),
+          ),
+      }),
+    ).execute(ctx);
+    expect(spfMulti.logicalStatus).toBe('PASS');
+    expect(spfMulti.evidence.detectedSenders).toEqual([
+      'Shopify',
+      'Klaviyo',
+      'Google Workspace',
+      'other service',
+      'Proofpoint',
+    ]);
+    expect(JSON.stringify(spfMulti.evidence.detectedSenders)).not.toContain(
+      '%{',
+    );
 
     const caaPass = await new CaaChecker(
       makeDns({
@@ -934,5 +1005,199 @@ describe('Scanner Checkers', () => {
       },
     ]);
     expect(JSON.stringify(res.evidence)).not.toContain('%{');
+  });
+
+  it('SpfChecker evaluates a 7-lookup OnDMARC chain completely without truncation and detects Red Sift OnDMARC as managed', async () => {
+    const chainRecords: Record<string, string[][]> = {
+      'next.co.uk': [
+        [
+          'v=spf1 ip4:74.121.49.60 include:_u.next.co.uk._spf.smart.ondmarc.com -all',
+        ],
+      ],
+      '_u.next.co.uk._spf.smart.ondmarc.com': [
+        [
+          'v=spf1 include:_p.1.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com ~all',
+        ],
+      ],
+      '_p.1.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com': [
+        [
+          'v=spf1 include:_p.2.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com ~all',
+        ],
+      ],
+      '_p.2.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com': [
+        [
+          'v=spf1 include:_p.3.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com ~all',
+        ],
+      ],
+      '_p.3.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com': [
+        [
+          'v=spf1 include:_p.4.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com ~all',
+        ],
+      ],
+      '_p.4.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com': [
+        [
+          'v=spf1 include:_p.5.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com ~all',
+        ],
+      ],
+      '_p.5.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com': [
+        [
+          'v=spf1 include:_p.6.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com ~all',
+        ],
+      ],
+      '_p.6.sqpfj4._u.next.co.uk._spf.smart.ondmarc.com': [
+        ['v=spf1 ip4:198.51.100.10 ~all'],
+      ],
+    };
+
+    const res = await new SpfChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) => {
+          const rec = chainRecords[name];
+          if (rec) return Promise.resolve(rec);
+          return Promise.reject(new DnsLookupError('NXDOMAIN', 'none'));
+        }),
+      }),
+    ).execute({ ...ctx, domain: 'next.co.uk' });
+
+    expect(res.logicalStatus).toBe('PASS');
+    expect(res.evidence.totalLookupCount).toBe(7);
+    expect(res.evidence.truncatedAtLimit).toBe(false);
+    expect(res.evidence.detectedSenders).toEqual(['Red Sift OnDMARC']);
+    expect(res.evidence.managedSenders).toEqual(['Red Sift OnDMARC']);
+
+    const unknownRes = await new SpfChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) => {
+          if (name === 'example.com') {
+            return Promise.resolve([
+              ['v=spf1 include:spf.unknown-mailer.test -all'],
+            ]);
+          }
+          if (name === 'spf.unknown-mailer.test') {
+            return Promise.resolve([['v=spf1 ip4:198.51.100.20 ~all']]);
+          }
+          return Promise.reject(new DnsLookupError('NXDOMAIN', 'none'));
+        }),
+      }),
+    ).execute(ctx);
+
+    expect(unknownRes.evidence.detectedSenders).toEqual(['other service']);
+    expect(unknownRes.evidence.managedSenders).toEqual([]);
+  });
+
+  it('SpfChecker returns FAIL when 11 real DNS lookups are present', async () => {
+    const res = await new SpfChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) => {
+          if (name === 'example.com') {
+            return Promise.resolve([
+              [
+                'v=spf1 include:a.test include:b.test include:c.test include:d.test include:e.test include:f.test include:g.test include:h.test include:i.test include:j.test include:k.test -all',
+              ],
+            ]);
+          }
+          return Promise.resolve([['v=spf1 ip4:198.51.100.1 ~all']]);
+        }),
+      }),
+    ).execute(ctx);
+
+    expect(res.logicalStatus).toBe('FAIL');
+    expect(res.evidence.totalLookupCount).toBe(11);
+  });
+
+  it('BlocklistsChecker checks both MX and direct SPF /32 IPv4s, skips wider CIDR ranges, caps at 8, and fails on LISTED', async () => {
+    const checkDomainMock = jest.fn((_domain: string, ips: string[]) =>
+      Promise.resolve({
+        configuredProviders: ['zen.spamhaus.org'],
+        results: ips.map((ip) => ({
+          provider: 'zen.spamhaus.org',
+          target: ip,
+          status:
+            ip === '74.121.49.60'
+              ? ('LISTED' as const)
+              : ('NOT_LISTED' as const),
+          observedAt: new Date('2026-04-16T00:00:00.000Z'),
+          detail: ip === '74.121.49.60' ? '127.0.0.2' : 'clean',
+        })),
+        observedAt: new Date('2026-04-16T00:00:00.000Z'),
+        limitationNote: 'Free-tier DNSBL.',
+      }),
+    );
+
+    const res = await new BlocklistsChecker(
+      makeDns({
+        resolveMx: jest
+          .fn()
+          .mockResolvedValue([{ exchange: 'mx1.example.com', priority: 10 }]),
+        resolveA: jest.fn().mockResolvedValue(['198.51.100.1', '198.51.100.2']),
+        resolveTxt: jest
+          .fn()
+          .mockResolvedValue([
+            [
+              'v=spf1 ip4:74.121.49.60 ip4:198.51.100.1/32 ip4:203.0.113.0/24 ip4:192.0.2.1 ip4:192.0.2.2 ip4:192.0.2.3 ip4:192.0.2.4 ip4:192.0.2.5 ip4:192.0.2.6 ip4:192.0.2.7 -all',
+            ],
+          ]),
+      }),
+      { checkDomain: checkDomainMock },
+    ).execute(ctx);
+
+    const checkedTargets = checkDomainMock.mock.calls.flatMap((c) => c[1]);
+    expect(checkedTargets).toHaveLength(8);
+    expect(checkedTargets).toContain('198.51.100.1');
+    expect(checkedTargets).toContain('74.121.49.60');
+    expect(checkedTargets).not.toContain('203.0.113.0');
+    expect(res.logicalStatus).toBe('FAIL');
+    expect(res.observedValue).toBe('Listed on 1 of 8 checks');
+    const results = res.evidence.results as Array<{
+      target: string;
+      source?: string;
+    }>;
+    expect(results.find((r) => r.target === '198.51.100.1')?.source).toBe('MX');
+    expect(results.find((r) => r.target === '74.121.49.60')?.source).toBe(
+      'SPF',
+    );
+  });
+
+  it('LookalikeDomainsChecker sampledCount matches candidates checked for 0, some, and all hits', async () => {
+    const noHits = await new LookalikeDomainsChecker(
+      makeDns({
+        resolveA: jest
+          .fn()
+          .mockRejectedValue(new DnsLookupError('NXDOMAIN', 'nx')),
+        resolveMx: jest
+          .fn()
+          .mockRejectedValue(new DnsLookupError('NXDOMAIN', 'nx')),
+      }),
+    ).execute({ ...ctx, domain: 'next.co.uk' });
+    expect(noHits.logicalStatus).toBe('PASS');
+    expect(noHits.evidence.sampledCount).toBe(3);
+
+    const someHits = await new LookalikeDomainsChecker(
+      makeDns({
+        resolveA: jest.fn((name: string) =>
+          name === 'next.com'
+            ? Promise.resolve(['1.2.3.4'])
+            : Promise.reject(new DnsLookupError('NXDOMAIN', 'nx')),
+        ),
+        resolveMx: jest
+          .fn()
+          .mockRejectedValue(new DnsLookupError('NXDOMAIN', 'nx')),
+      }),
+    ).execute({ ...ctx, domain: 'next.co.uk' });
+    expect(someHits.logicalStatus).toBe('INFO');
+    expect(someHits.evidence.sampledCount).toBe(3);
+    expect(someHits.evidence.activeSignals).toHaveLength(1);
+
+    const allHits = await new LookalikeDomainsChecker(
+      makeDns({
+        resolveA: jest.fn().mockResolvedValue(['1.2.3.4']),
+        resolveMx: jest
+          .fn()
+          .mockRejectedValue(new DnsLookupError('NXDOMAIN', 'nx')),
+      }),
+    ).execute({ ...ctx, domain: 'next.co.uk' });
+    expect(allHits.logicalStatus).toBe('INFO');
+    expect(allHits.evidence.sampledCount).toBe(3);
+    expect(allHits.evidence.activeSignals).toHaveLength(3);
   });
 });

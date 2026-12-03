@@ -133,6 +133,14 @@ export default function LandingPage() {
               ))}
             </div>
 
+            <p className="mt-5 text-[13px] text-on-surface-muted">
+              Every report also includes{' '}
+              <strong className="font-medium text-on-surface-subtle">
+                Domain Basics
+              </strong>{' '}
+              (web IPv4/IPv6 and nameserver hosting details) for quick context.
+            </p>
+
             <div className="mt-10 flex items-center justify-center gap-2 text-[13px] text-on-surface-muted">
               <Lock className="h-4 w-4 text-primary" aria-hidden="true" />
               <span>

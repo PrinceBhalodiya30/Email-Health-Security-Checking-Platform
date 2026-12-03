@@ -2,21 +2,30 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BookmarkPlus,
   CheckCircle2,
   FileText,
-  KeyRound,
   Link2,
   Radar,
   Search,
   Wrench,
+  X,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
 import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { fetchPublicScanStatus } from '@/features/scanner/api/public-scan.api';
+import { useCreateOrgScanMutation } from '@/features/scanner/hooks/use-public-scan';
 import { apiRequest } from '@/lib/api/client';
+import {
+  listStoredScanTokens,
+  removeScanToken,
+} from '@/lib/auth/scan-token-store';
+import { PublicScanStatus } from '@/types/public-scan';
 
 interface ScanHistoryItem {
   scanId: string;
@@ -48,20 +57,73 @@ interface AlertsSummary {
   total: number;
 }
 
+interface BrowserUnclaimedScan {
+  scanId: string;
+  token: string;
+  domain: string;
+  status: PublicScanStatus;
+}
+
+const UNCLAIMED_PAGE_SIZE = 5;
+
 function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) {
+  const router = useRouter();
   const queryClient = useQueryClient();
+  const [quickDomain, setQuickDomain] = useState('');
+  const [quickScanErr, setQuickScanErr] = useState<string | null>(null);
+  const orgScanMutation = useCreateOrgScanMutation(activeOrgId);
   const [domainFilter, setDomainFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [gradeFilter, setGradeFilter] = useState('');
   const [page, setPage] = useState(1);
-  const [claimScanId, setClaimScanId] = useState('');
-  const [claimToken, setClaimToken] = useState('');
+  const [pageSize, setPageSize] = useState(10);
+  const [unclaimedScans, setUnclaimedScans] = useState<BrowserUnclaimedScan[]>(
+    [],
+  );
+  const [unclaimedPage, setUnclaimedPage] = useState(1);
   const [claimMsg, setClaimMsg] = useState<string | null>(null);
   const [claimErr, setClaimErr] = useState<string | null>(null);
 
+  useEffect(() => {
+    let cancelled = false;
+    const stored = listStoredScanTokens();
+    if (stored.length === 0) {
+      return;
+    }
+
+    Promise.all(
+      stored.map(async ({ scanId, token }) => {
+        try {
+          const status = await fetchPublicScanStatus(scanId, token);
+          return {
+            scanId,
+            token,
+            domain: status.domain,
+            status: status.status,
+          };
+        } catch {
+          removeScanToken(scanId);
+          return null;
+        }
+      }),
+    ).then((resolved) => {
+      if (!cancelled) {
+        setUnclaimedScans(
+          resolved.filter(
+            (item): item is BrowserUnclaimedScan => item !== null,
+          ),
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const params = new URLSearchParams({
     organisationId: activeOrgId,
-    limit: '20',
+    limit: String(pageSize),
     page: String(page),
   });
   if (domainFilter.trim()) params.set('domain', domainFilter.trim());
@@ -69,7 +131,15 @@ function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: strin
   if (gradeFilter) params.set('grade', gradeFilter);
 
   const scansQuery = useQuery({
-    queryKey: ['scans', activeOrgId, domainFilter, statusFilter, gradeFilter, page],
+    queryKey: [
+      'scans',
+      activeOrgId,
+      domainFilter,
+      statusFilter,
+      gradeFilter,
+      page,
+      pageSize,
+    ],
     queryFn: () => apiRequest<ScanHistoryResponse>(`/scans?${params.toString()}`),
   });
 
@@ -88,31 +158,33 @@ function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: strin
   });
 
   const claimMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: ({ scanId, token }: { scanId: string; token: string }) =>
       apiRequest<{ scanId: string; alreadyClaimed: boolean }>(
-        `/scans/${encodeURIComponent(claimScanId.trim())}/claim`,
+        `/scans/${encodeURIComponent(scanId)}/claim`,
         {
           method: 'POST',
           body: {
-            capabilityToken: claimToken.trim(),
+            capabilityToken: token,
             organisationId: activeOrgId,
           },
         },
       ),
-    onSuccess: (res) => {
+    onSuccess: (res, variables) => {
+      removeScanToken(variables.scanId);
+      setUnclaimedScans((prev) =>
+        prev.filter((item) => item.scanId !== variables.scanId),
+      );
       setClaimErr(null);
       setClaimMsg(
         res.alreadyClaimed
-          ? 'Scan was already claimed into this workspace.'
-          : 'Scan claimed and saved to your organisation history.',
+          ? 'Scan was already saved to this organisation.'
+          : 'Scan saved to your organisation history.',
       );
-      setClaimScanId('');
-      setClaimToken('');
       void queryClient.invalidateQueries({ queryKey: ['scans', activeOrgId] });
     },
     onError: (err: unknown) => {
       setClaimMsg(null);
-      setClaimErr(err instanceof Error ? err.message : 'Unable to claim scan.');
+      setClaimErr(err instanceof Error ? err.message : 'Unable to save scan.');
     },
   });
 
@@ -157,20 +229,60 @@ function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: strin
             organisation.
           </p>
         </div>
-        <div className="flex gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const target = quickDomain.trim();
+              if (!target) return;
+              setQuickScanErr(null);
+              try {
+                const res = await orgScanMutation.mutateAsync(target);
+                router.push(`/scans/${res.scanId}`);
+              } catch (err: unknown) {
+                setQuickScanErr(
+                  err instanceof Error ? err.message : 'Unable to start scan.',
+                );
+              }
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              required
+              aria-label="Scan domain in workspace"
+              value={quickDomain}
+              onChange={(e) => setQuickDomain(e.target.value)}
+              placeholder="Scan a domain (e.g. mystore.com)"
+              className="w-52 rounded-lg border border-outline bg-surface px-3 py-1.5 font-mono text-[13px] text-on-surface focus:border-primary focus:outline-none sm:w-60"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              disabled={orgScanMutation.isPending}
+            >
+              <Radar className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {orgScanMutation.isPending ? 'Starting...' : 'Run Scan'}
+              </span>
+            </Button>
+          </form>
           <Link href="/dashboard/domains">
             <Button variant="secondary" size="sm">
               Manage Domains
             </Button>
           </Link>
-          <Link href="/">
-            <Button size="sm">
-              <Radar className="h-4 w-4" aria-hidden="true" />
-              <span>Run New Scan</span>
-            </Button>
-          </Link>
         </div>
       </div>
+
+      {quickScanErr && (
+        <div
+          role="alert"
+          className="rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container"
+        >
+          {quickScanErr}
+        </div>
+      )}
 
       {/* KPI Row */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -223,63 +335,160 @@ function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: strin
         </Card>
       </div>
 
-      {/* Claim Anonymous Scan Card */}
-      <Card>
-        <div className="flex items-center gap-2">
-          <KeyRound className="h-4 w-4 text-primary" aria-hidden="true" />
-          <h2 className="text-[16px] font-semibold text-on-surface">
-            Claim an Anonymous Public Scan
-          </h2>
-        </div>
-        <p className="mt-1 text-[13px] text-on-surface-subtle">
-          Paste the Scan ID and Capability Token from a public scan to save it
-          permanently to this organisation.
-        </p>
+      {/* Unsaved Browser Scans (conditional — only shown when localStorage has unclaimed tokens) */}
+      {(() => {
+        const claimedIds = new Set(scans.map((s) => s.scanId));
+        const pendingBrowserScans = unclaimedScans.filter(
+          (item) => !claimedIds.has(item.scanId),
+        );
+        if (pendingBrowserScans.length === 0 && !claimErr && !claimMsg) {
+          return null;
+        }
+        const unclaimedTotalPages = Math.max(
+          1,
+          Math.ceil(pendingBrowserScans.length / UNCLAIMED_PAGE_SIZE),
+        );
+        const safeUnclaimedPage = Math.min(unclaimedPage, unclaimedTotalPages);
+        const startIdx = (safeUnclaimedPage - 1) * UNCLAIMED_PAGE_SIZE;
+        const visibleUnclaimed = pendingBrowserScans.slice(
+          startIdx,
+          startIdx + UNCLAIMED_PAGE_SIZE,
+        );
 
-        {claimErr && (
-          <div className="mt-3 rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container">
-            {claimErr}
-          </div>
-        )}
-        {claimMsg && (
-          <div className="mt-3 flex items-center gap-2 rounded-lg border border-pass/30 bg-pass-container p-3 text-[13px] text-on-pass-container">
-            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{claimMsg}</span>
-          </div>
-        )}
+        return (
+          <Card>
+            {pendingBrowserScans.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BookmarkPlus
+                    className="h-4 w-4 text-primary"
+                    aria-hidden="true"
+                  />
+                  <h2 className="text-[16px] font-semibold text-on-surface">
+                    Unsaved scans from this browser ({pendingBrowserScans.length})
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    for (const item of pendingBrowserScans) {
+                      removeScanToken(item.scanId);
+                    }
+                    setUnclaimedScans([]);
+                    setUnclaimedPage(1);
+                  }}
+                  className="text-[12px] font-medium text-on-surface-muted hover:text-on-surface hover:underline"
+                >
+                  Dismiss all
+                </button>
+              </div>
+            )}
+            {pendingBrowserScans.length > 0 && (
+              <p className="mt-1 text-[13px] text-on-surface-subtle">
+                Save recent public scans run in this browser permanently to your
+                organisation.
+              </p>
+            )}
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            claimMutation.mutate();
-          }}
-          className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3"
-        >
-          <input
-            type="text"
-            required
-            value={claimScanId}
-            onChange={(e) => setClaimScanId(e.target.value)}
-            placeholder="Scan ID (UUID)"
-            className="rounded-lg border border-outline bg-surface px-3 py-2 font-mono text-[13px] text-on-surface focus:border-primary focus:outline-none"
-          />
-          <input
-            type="text"
-            required
-            value={claimToken}
-            onChange={(e) => setClaimToken(e.target.value)}
-            placeholder="Capability Token (X-Scan-Token)"
-            className="rounded-lg border border-outline bg-surface px-3 py-2 font-mono text-[13px] text-on-surface focus:border-primary focus:outline-none"
-          />
-          <Button
-            type="submit"
-            disabled={claimMutation.isPending}
-            className="w-full sm:w-auto"
-          >
-            {claimMutation.isPending ? 'Claiming...' : 'Claim Scan'}
-          </Button>
-        </form>
-      </Card>
+            {claimErr && (
+              <div className="mt-3 rounded-lg border border-error/30 bg-error-container p-3 text-[13px] text-on-error-container">
+                {claimErr}
+              </div>
+            )}
+            {claimMsg && (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-pass/30 bg-pass-container p-3 text-[13px] text-on-pass-container">
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{claimMsg}</span>
+              </div>
+            )}
+
+            {visibleUnclaimed.length > 0 && (
+              <div className="mt-4 space-y-2.5">
+                {visibleUnclaimed.map((item) => (
+                  <div
+                    key={item.scanId}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-subtle bg-surface-subtle px-4 py-3"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="truncate font-mono text-[14px] font-semibold text-on-surface">
+                        {item.domain}
+                      </span>
+                      <StatusBadge status={item.status} />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        disabled={claimMutation.isPending}
+                        onClick={() =>
+                          claimMutation.mutate({
+                            scanId: item.scanId,
+                            token: item.token,
+                          })
+                        }
+                      >
+                        {claimMutation.isPending
+                          ? 'Saving...'
+                          : 'Save to Organisation'}
+                      </Button>
+                      <button
+                        type="button"
+                        aria-label={`Dismiss ${item.domain}`}
+                        onClick={() => {
+                          removeScanToken(item.scanId);
+                          setUnclaimedScans((prev) =>
+                            prev.filter((x) => x.scanId !== item.scanId),
+                          );
+                        }}
+                        className="rounded-lg p-1.5 text-on-surface-muted hover:bg-surface-muted hover:text-on-surface"
+                      >
+                        <X className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {unclaimedTotalPages > 1 && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle pt-3 text-[12px] text-on-surface-muted">
+                <span>
+                  Showing {startIdx + 1}–
+                  {Math.min(
+                    startIdx + UNCLAIMED_PAGE_SIZE,
+                    pendingBrowserScans.length,
+                  )}{' '}
+                  of {pendingBrowserScans.length} (Page {safeUnclaimedPage} of{' '}
+                  {unclaimedTotalPages})
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={safeUnclaimedPage <= 1}
+                    onClick={() =>
+                      setUnclaimedPage((p) => Math.max(1, p - 1))
+                    }
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={safeUnclaimedPage >= unclaimedTotalPages}
+                    onClick={() =>
+                      setUnclaimedPage((p) =>
+                        Math.min(unclaimedTotalPages, p + 1),
+                      )
+                    }
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Card>
+        );
+      })()}
 
       {/* Scan History Table */}
       <Card className="p-0 overflow-hidden">
@@ -441,32 +650,56 @@ function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: strin
           </table>
         </div>
 
-        {(scansQuery.data?.total ?? 0) > 20 && (
-          <div className="flex items-center justify-between border-t border-outline-subtle px-5 py-3 text-[13px]">
-            <span className="text-on-surface-muted">
-              Page {page} of {Math.ceil((scansQuery.data?.total ?? 0) / 20)} (
-              {scansQuery.data?.total ?? 0} total)
-            </span>
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                Previous
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={page * 20 >= (scansQuery.data?.total ?? 0)}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                Next
-              </Button>
+        {(scansQuery.data?.total ?? 0) > 0 && (() => {
+          const total = scansQuery.data?.total ?? 0;
+          const totalPages = Math.max(1, Math.ceil(total / pageSize));
+          const rangeStart = (page - 1) * pageSize + 1;
+          const rangeEnd = Math.min(page * pageSize, total);
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-outline-subtle px-5 py-3 text-[13px]">
+              <span className="text-on-surface-muted">
+                Showing {rangeStart}–{rangeEnd} of {total} (Page {page} of{' '}
+                {totalPages})
+              </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-1.5 text-[12px] text-on-surface-muted">
+                  <span>Per page</span>
+                  <select
+                    aria-label="Scans per page"
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value));
+                      setPage(1);
+                    }}
+                    className="h-8 rounded-md border border-outline bg-surface px-2 text-[12px] text-on-surface focus:border-primary focus:outline-none"
+                  >
+                    <option value={10}>10</option>
+                    <option value={20}>20</option>
+                    <option value={50}>50</option>
+                  </select>
+                </label>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={page <= 1 || scansQuery.isFetching}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={page >= totalPages || scansQuery.isFetching}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </Card>
     </div>
   );
