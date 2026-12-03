@@ -110,33 +110,27 @@ export class PrismaScannerRepository implements ScannerRepositoryPort {
         });
       }
 
+      const summaryPayload = {
+        rulesVersion: input.scores.rulesVersion,
+        calculatedAt: input.scores.calculatedAt.toISOString(),
+        assessedCount: input.scores.assessedCount,
+        totalChecksCount: input.scores.totalChecksCount,
+        assessmentCoveragePercent: input.scores.assessmentCoveragePercent,
+        notAssessedCount: input.scores.notAssessedCount,
+        errorCount: input.scores.errorCount,
+        limitations: input.scores.limitations,
+        ...(input.domainBasics ? { domainBasics: input.domainBasics } : {}),
+      } as unknown as Prisma.InputJsonValue;
+
       await tx.scan_results.upsert({
         where: { scan_id: input.scanId },
         create: {
           scan_id: input.scanId,
-          summary: {
-            rulesVersion: input.scores.rulesVersion,
-            calculatedAt: input.scores.calculatedAt.toISOString(),
-            assessedCount: input.scores.assessedCount,
-            totalChecksCount: input.scores.totalChecksCount,
-            assessmentCoveragePercent: input.scores.assessmentCoveragePercent,
-            notAssessedCount: input.scores.notAssessedCount,
-            errorCount: input.scores.errorCount,
-            limitations: input.scores.limitations,
-          },
+          summary: summaryPayload,
           detected_providers: input.detectedProviders,
         },
         update: {
-          summary: {
-            rulesVersion: input.scores.rulesVersion,
-            calculatedAt: input.scores.calculatedAt.toISOString(),
-            assessedCount: input.scores.assessedCount,
-            totalChecksCount: input.scores.totalChecksCount,
-            assessmentCoveragePercent: input.scores.assessmentCoveragePercent,
-            notAssessedCount: input.scores.notAssessedCount,
-            errorCount: input.scores.errorCount,
-            limitations: input.scores.limitations,
-          },
+          summary: summaryPayload,
           detected_providers: input.detectedProviders,
         },
       });

@@ -260,4 +260,71 @@ describe('ScanOrchestratorService', () => {
       callArg.checks.find((c) => c.checkType === 'DKIM')?.logicalStatus,
     ).toBe('PASS');
   });
+
+  it('collects non-scored domainBasics (NS, A, AAAA) for existing domains', async () => {
+    const persistScanExecution = jest.fn().mockResolvedValue(true);
+    const dnsResolver = {
+      resolveNs: jest
+        .fn()
+        .mockResolvedValue(['ns1.example.com', 'ns2.example.com']),
+      resolveA: jest.fn().mockResolvedValue(['93.184.216.34']),
+      resolveAaaa: jest.fn().mockResolvedValue(['2606:2800:220:1::248']),
+    };
+
+    const orchestrator = new ScanOrchestratorService(
+      [
+        {
+          checkType: 'MX',
+          execute: jest.fn().mockResolvedValue({
+            checkType: 'MX',
+            category: 'DELIVERY',
+            logicalStatus: 'PASS',
+            severity: 'LOW',
+            observedValue: '10 mail.example.com',
+            expectedCondition: 'Valid MX',
+            evidence: {},
+            source: 'dns-mx',
+            observedAt: new Date(),
+            explanation: 'MX valid',
+            recommendationCode: null,
+            errorReason: null,
+            checkerVersion: '1.0.0',
+            dnsRecords: [],
+          }),
+        },
+      ],
+      new ScoringService(),
+      new FindingGeneratorService(),
+      { persistScanExecution },
+      configService,
+      dnsResolver as never,
+    );
+
+    await orchestrator.runScan({
+      scanId: 'scan-basics',
+      domain: 'example.com',
+      domainId: null,
+      expectedStartedAt: new Date('2026-12-03T10:00:00Z'),
+    });
+
+    const callArg = (
+      persistScanExecution.mock.calls as Array<
+        [
+          {
+            domainBasics?: {
+              nameservers: string[];
+              ipv4: string[];
+              ipv6: string[];
+            };
+          },
+        ]
+      >
+    )[0][0];
+
+    expect(callArg.domainBasics).toEqual({
+      nameservers: ['ns1.example.com', 'ns2.example.com'],
+      ipv4: ['93.184.216.34'],
+      ipv6: ['2606:2800:220:1::248'],
+    });
+  });
 });

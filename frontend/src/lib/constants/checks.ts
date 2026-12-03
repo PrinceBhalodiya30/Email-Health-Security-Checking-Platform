@@ -108,4 +108,4 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
 export const CHECK_METADATA_BY_TYPE: Record<string, CheckMetadata> =
   Object.fromEntries(DIAGNOSTIC_CHECKS.map((item) => [item.checkType, item]));
 
-export const QUICK_TRY_DOMAINS = ['shopify.com', 'cloudflare.com', 'example.com'];
+export const QUICK_TRY_DOMAINS = ['shopify.com', 'cloudflare.com', 'google.com'];

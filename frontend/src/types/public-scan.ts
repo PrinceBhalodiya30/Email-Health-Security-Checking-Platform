@@ -69,6 +69,12 @@ export interface PublicScanRecommendation {
   assessmentRequired: boolean;
 }
 
+export interface DomainBasicsSummary {
+  nameservers: string[];
+  ipv4: string[];
+  ipv6: string[];
+}
+
 export interface PublicScanReportSummary {
   rulesVersion?: string;
   calculatedAt?: string;
@@ -77,6 +83,7 @@ export interface PublicScanReportSummary {
   notAssessedCount?: number;
   errorCount?: number;
   limitations?: string[];
+  domainBasics?: DomainBasicsSummary;
 }
 
 export interface PublicScanReportResponse {

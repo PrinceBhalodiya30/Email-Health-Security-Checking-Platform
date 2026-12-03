@@ -6,6 +6,12 @@ import {
 
 export const SCANNER_REPOSITORY = Symbol('SCANNER_REPOSITORY');
 
+export interface DomainBasicsSummary {
+  nameservers: string[];
+  ipv4: string[];
+  ipv6: string[];
+}
+
 export interface PersistScanExecutionInput {
   scanId: string;
   domainId: string | null;
@@ -17,6 +23,7 @@ export interface PersistScanExecutionInput {
     string,
     string | string[] | boolean | number | null
   >;
+  domainBasics?: DomainBasicsSummary;
 }
 
 export interface ScannerRepositoryPort {

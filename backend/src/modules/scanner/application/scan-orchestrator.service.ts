@@ -14,6 +14,7 @@ import {
   NormalizedScoreReport,
 } from '../domain/scanner.types';
 import {
+  DomainBasicsSummary,
   SCANNER_REPOSITORY,
   ScannerRepositoryPort,
 } from '../domain/scanner-repository.port';
@@ -70,20 +71,23 @@ export class ScanOrchestratorService {
     };
 
     const isNonexistent = await this.isDomainNxdomain(command.domain);
-    const rawResults = isNonexistent
-      ? this.buildNxdomainResults(command.domain)
-      : await this.executeWithConcurrency(
-          this.checkers,
-          concurrency,
-          async (checker) => {
-            const res = await this.runCheckerSafely(checker, context);
-            await this.redisService?.recordScanCheckCompleted(
-              command.scanId,
-              checker.checkType,
-            );
-            return res;
-          },
-        );
+    const [rawResults, domainBasics] = isNonexistent
+      ? [this.buildNxdomainResults(command.domain), undefined]
+      : await Promise.all([
+          this.executeWithConcurrency(
+            this.checkers,
+            concurrency,
+            async (checker) => {
+              const res = await this.runCheckerSafely(checker, context);
+              await this.redisService?.recordScanCheckCompleted(
+                command.scanId,
+                checker.checkType,
+              );
+              return res;
+            },
+          ),
+          this.collectDomainBasics(command.domain),
+        ]);
     const results = isNonexistent
       ? rawResults
       : this.applyIntentionalNoEmailDomainRules(rawResults);
@@ -104,6 +108,7 @@ export class ScanOrchestratorService {
       findings,
       scores,
       detectedProviders,
+      ...(domainBasics ? { domainBasics } : {}),
     });
 
     if (!committed) {
@@ -294,6 +299,42 @@ export class ScanOrchestratorService {
 
     await Promise.all(runners);
     return results;
+  }
+
+  private async safeResolveList(
+    fn: ((hostname: string) => Promise<string[]>) | undefined,
+    domain: string,
+  ): Promise<string[]> {
+    if (typeof fn !== 'function') {
+      return [];
+    }
+    try {
+      return await fn(domain);
+    } catch {
+      return [];
+    }
+  }
+
+  private async collectDomainBasics(
+    domain: string,
+  ): Promise<DomainBasicsSummary | undefined> {
+    if (!this.dnsResolver) {
+      return undefined;
+    }
+
+    const resolver = this.dnsResolver;
+    const [nameservers, ipv4, ipv6] = await Promise.all([
+      this.safeResolveList((h) => resolver.resolveNs(h), domain),
+      this.safeResolveList((h) => resolver.resolveA(h), domain),
+      this.safeResolveList(
+        typeof resolver.resolveAaaa === 'function'
+          ? (h) => resolver.resolveAaaa(h)
+          : undefined,
+        domain,
+      ),
+    ]);
+
+    return { nameservers, ipv4, ipv6 };
   }
 
   private extractDetectedProviders(

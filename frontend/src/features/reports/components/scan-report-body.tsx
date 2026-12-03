@@ -2,16 +2,24 @@
 
 import {
   AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Globe,
   Info,
+  Server,
   ShieldAlert,
 } from 'lucide-react';
 import { ReactNode, useState } from 'react';
 import { StatusBadge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { CHECK_METADATA_BY_TYPE } from '@/lib/constants/checks';
-import { PublicScanCheck, PublicScanReportResponse } from '@/types/public-scan';
+import {
+  DomainBasicsSummary,
+  PublicScanCheck,
+  PublicScanReportResponse,
+} from '@/types/public-scan';
 
 const EXTRA_PROTECTION_CHECK_TYPES = new Set([
   'CAA',
@@ -108,6 +116,179 @@ function RecommendationSeverityBadge({
       <span className={`h-1.5 w-1.5 rounded-full ${dot}`} aria-hidden="true" />
       <span>{label}</span>
     </span>
+  );
+}
+
+function formatWebAddressSummary(ipv4: string[], ipv6: string[]) {
+  const parts: string[] = [];
+  if (ipv4.length > 0) parts.push(`${ipv4.length} IPv4`);
+  if (ipv6.length > 0) parts.push(`${ipv6.length} IPv6`);
+  const badge = parts.length > 0 ? parts.join(' + ') : 'No A/AAAA';
+
+  let description = 'No web A or AAAA records were found at the root domain.';
+  if (ipv4.length > 0 && ipv6.length > 0) {
+    description = 'The domain points to a server over both IPv4 and IPv6.';
+  } else if (ipv4.length > 0) {
+    description = 'The domain points to a server over IPv4.';
+  } else if (ipv6.length > 0) {
+    description = 'The domain points to a server over IPv6.';
+  }
+
+  return { badge, description };
+}
+
+function formatNameserverSummary(nameservers: string[]) {
+  const count = nameservers.length;
+  const badge = `${count} ${count === 1 ? 'nameserver' : 'nameservers'}`;
+
+  let description = 'No nameserver records were returned for this domain.';
+  if (count >= 2) {
+    description = `Your domain is served by ${count} nameservers, so one failing won't take it offline.`;
+  } else if (count === 1) {
+    description =
+      'Only 1 nameserver found — if it goes offline, your website and email will stop resolving.';
+  }
+
+  return { badge, description, isSinglePointOfFailure: count === 1, isHealthy: count >= 2 };
+}
+
+function DomainBasicsSection({
+  basics,
+}: Readonly<{ basics: DomainBasicsSummary }>) {
+  const [showWebDetails, setShowWebDetails] = useState(false);
+  const [showNsDetails, setShowNsDetails] = useState(false);
+
+  const web = formatWebAddressSummary(basics.ipv4, basics.ipv6);
+  const ns = formatNameserverSummary(basics.nameservers);
+  const hasWebRecords = basics.ipv4.length > 0 || basics.ipv6.length > 0;
+  const hasNsRecords = basics.nameservers.length > 0;
+
+  return (
+    <section aria-labelledby="domain-basics-heading">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 id="domain-basics-heading" className="text-[18px] font-semibold">
+          Domain Basics
+        </h2>
+        <span className="text-[12px] text-on-surface-muted">
+          Informational only — not included in your email score
+        </span>
+      </div>
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <Card className="p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Globe
+                className="h-4 w-4 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+              <span className="text-[14px] font-semibold text-on-surface">
+                Web address
+              </span>
+            </div>
+            <span className="rounded-full bg-surface-muted px-2.5 py-0.5 font-mono text-[12px] font-medium text-on-surface-subtle">
+              {web.badge}
+            </span>
+          </div>
+          <p className="mt-2 text-[13px] text-on-surface-subtle">
+            {web.description}
+          </p>
+          {hasWebRecords && (
+            <div className="mt-3">
+              <button
+                type="button"
+                aria-expanded={showWebDetails}
+                onClick={() => setShowWebDetails((prev) => !prev)}
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-primary hover:underline"
+              >
+                <span>
+                  {showWebDetails
+                    ? 'Hide technical details'
+                    : 'Technical details'}
+                </span>
+                {showWebDetails ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+              {showWebDetails && (
+                <pre className="mt-2 max-h-48 overflow-auto rounded-lg border border-outline bg-surface p-3 font-mono text-[12px] text-on-surface-subtle">
+                  {JSON.stringify(
+                    { ipv4: basics.ipv4, ipv6: basics.ipv6 },
+                    null,
+                    2,
+                  )}
+                </pre>
+              )}
+            </div>
+          )}
+        </Card>
+
+        <Card className="p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Server
+                className="h-4 w-4 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+              <span className="text-[14px] font-semibold text-on-surface">
+                Nameservers
+              </span>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[12px] font-medium ${
+                ns.isSinglePointOfFailure
+                  ? 'bg-warn-container text-on-warn-container'
+                  : 'bg-surface-muted text-on-surface-subtle'
+              }`}
+            >
+              {ns.isHealthy && (
+                <CheckCircle2
+                  className="h-3.5 w-3.5 text-pass"
+                  aria-hidden="true"
+                />
+              )}
+              {ns.isSinglePointOfFailure && (
+                <AlertTriangle
+                  className="h-3.5 w-3.5 text-warn"
+                  aria-hidden="true"
+                />
+              )}
+              <span>{ns.badge}</span>
+            </span>
+          </div>
+          <p className="mt-2 text-[13px] text-on-surface-subtle">
+            {ns.description}
+          </p>
+          {hasNsRecords && (
+            <div className="mt-3">
+              <button
+                type="button"
+                aria-expanded={showNsDetails}
+                onClick={() => setShowNsDetails((prev) => !prev)}
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-primary hover:underline"
+              >
+                <span>
+                  {showNsDetails
+                    ? 'Hide technical details'
+                    : 'Technical details'}
+                </span>
+                {showNsDetails ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+              {showNsDetails && (
+                <pre className="mt-2 max-h-48 overflow-auto rounded-lg border border-outline bg-surface p-3 font-mono text-[12px] text-on-surface-subtle">
+                  {JSON.stringify({ nameservers: basics.nameservers }, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
+        </Card>
+      </div>
+    </section>
   );
 }
 
@@ -397,6 +578,11 @@ export function ScanReportBody({
             </div>
           </div>
         </section>
+      )}
+
+      {/* Domain Basics (Informational, Non-Scored) */}
+      {report.status !== 'FAILED' && report.summary?.domainBasics && (
+        <DomainBasicsSection basics={report.summary.domainBasics} />
       )}
 
       {/* Main Diagnostic Checks */}
