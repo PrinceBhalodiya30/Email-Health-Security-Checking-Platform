@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { resolveIpHashSecret } from '../../../config/env.validation';
 import { DomainValidatorService } from '../../../common/domain/domain-validator.service';
 import {
   CAPTCHA_VERIFIER,
@@ -74,10 +75,7 @@ export class CreatePublicScanUseCase {
       );
     }
 
-    const ipHashSecret = this.configService.get<string>(
-      'IP_HASH_SECRET',
-      'dev-ip-hash-secret-change-in-production',
-    );
+    const ipHashSecret = resolveIpHashSecret(this.configService);
     const requesterIpHash = hashClientIp(command.clientIp, ipHashSecret);
 
     const ipLimit = this.configService.get<number>(

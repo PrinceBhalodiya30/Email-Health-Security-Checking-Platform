@@ -1,7 +1,65 @@
 import type { NextConfig } from 'next';
 
+function resolveApiOrigin(rawUrl: string | undefined): string {
+  const fallback = 'http://localhost:3000';
+  if (!rawUrl) {
+    return fallback;
+  }
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return fallback;
+  }
+}
+
+export function buildSecurityHeaders(
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+  apiBaseUrl: string | undefined = process.env.NEXT_PUBLIC_API_BASE_URL,
+) {
+  const apiOrigin = resolveApiOrigin(apiBaseUrl);
+  const cspReportOnly = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self' data:",
+    `connect-src 'self' ${apiOrigin}`,
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+
+  const headers = [
+    { key: 'X-Content-Type-Options', value: 'nosniff' },
+    { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+    { key: 'X-Frame-Options', value: 'DENY' },
+    {
+      key: 'Permissions-Policy',
+      value: 'camera=(), microphone=(), geolocation=()',
+    },
+    { key: 'Content-Security-Policy-Report-Only', value: cspReportOnly },
+  ];
+
+  if (nodeEnv === 'production') {
+    headers.push({
+      key: 'Strict-Transport-Security',
+      value: 'max-age=15552000',
+    });
+  }
+
+  return headers;
+}
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: buildSecurityHeaders(),
+      },
+    ];
+  },
 };
 
 export default nextConfig;

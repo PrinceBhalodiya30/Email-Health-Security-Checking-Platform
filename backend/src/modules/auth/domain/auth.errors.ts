@@ -23,7 +23,7 @@ export class AuthCaptchaRequiredError extends Error {
 }
 
 export class InvalidMagicLinkError extends Error {
-  constructor(message = 'Invalid, expired, or already used login token.') {
+  constructor(message = 'Invalid or expired code or sign-in link.') {
     super(message);
     this.name = 'InvalidMagicLinkError';
   }

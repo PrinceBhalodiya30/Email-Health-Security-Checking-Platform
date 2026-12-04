@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   UseGuards,
@@ -84,7 +85,7 @@ export class OrganisationsController {
   @UseGuards(OrgMemberGuard)
   @ApiOperation({ summary: 'Get organisation details (member required)' })
   async getOrganisation(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ): Promise<OrganisationViewDto> {
     const org = await this.organisationsService.getOrganisation(
@@ -101,7 +102,7 @@ export class OrganisationsController {
   @RequireOrgRole('OWNER', 'ADMIN')
   @ApiOperation({ summary: 'Update organisation name (OWNER/ADMIN only)' })
   async updateOrganisation(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @CurrentUser() ctx: AuthenticatedContext,
     @Body() dto: UpdateOrganisationDto,
   ): Promise<{ id: string; name: string; createdAt: string }> {
@@ -117,7 +118,7 @@ export class OrganisationsController {
   @UseGuards(OrgMemberGuard)
   @ApiOperation({ summary: 'Switch active organisation for current session' })
   async switchOrganisation(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ): Promise<{ activeOrganisationId: string; role: string }> {
     return this.organisationsService.switchActiveOrganisation(
@@ -131,7 +132,7 @@ export class OrganisationsController {
   @UseGuards(OrgMemberGuard)
   @ApiOperation({ summary: 'List members of an organisation' })
   async listMembers(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
   ): Promise<OrganisationMemberViewDto[]> {
     const members = await this.organisationsService.listMembers(orgId);
     return members.map((m) =>
@@ -146,8 +147,8 @@ export class OrganisationsController {
   @RequireOrgRole('OWNER')
   @ApiOperation({ summary: 'Update member role (OWNER only)' })
   async updateMemberRole(
-    @Param('orgId') orgId: string,
-    @Param('memberId') memberId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('memberId', new ParseUUIDPipe()) memberId: string,
     @CurrentUser() ctx: AuthenticatedContext,
     @Body() dto: UpdateMemberRoleDto,
   ): Promise<{ id: string; role: string }> {
@@ -164,8 +165,8 @@ export class OrganisationsController {
   @RequireOrgRole('OWNER', 'ADMIN')
   @ApiOperation({ summary: 'Remove member (last OWNER protected)' })
   async removeMember(
-    @Param('orgId') orgId: string,
-    @Param('memberId') memberId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('memberId', new ParseUUIDPipe()) memberId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ): Promise<{ removed: true }> {
     return this.organisationsService.removeMember(orgId, memberId, ctx.userId);
@@ -176,7 +177,7 @@ export class OrganisationsController {
   @RequireOrgRole('OWNER', 'ADMIN')
   @ApiOperation({ summary: 'List pending invitations for an organisation' })
   async listInvitations(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
   ): Promise<InvitationViewDto[]> {
     const items = await this.organisationsService.listInvitations(orgId);
     return items.map((item) =>
@@ -192,7 +193,7 @@ export class OrganisationsController {
   @RequireOrgRole('OWNER', 'ADMIN')
   @ApiOperation({ summary: 'Invite a member to the organisation' })
   async createInvitation(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @CurrentUser() ctx: AuthenticatedContext,
     @Body() dto: CreateInvitationDto,
   ): Promise<InvitationViewDto> {
@@ -213,8 +214,8 @@ export class OrganisationsController {
   @RequireOrgRole('OWNER', 'ADMIN')
   @ApiOperation({ summary: 'Revoke a pending organisation invitation' })
   async revokeInvitation(
-    @Param('orgId') orgId: string,
-    @Param('invitationId') invitationId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('invitationId', new ParseUUIDPipe()) invitationId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ): Promise<{ revoked: true }> {
     return this.organisationsService.revokeInvitation(

@@ -7,6 +7,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Req,
@@ -43,7 +44,7 @@ export class DomainsController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Explicitly add a domain to an organisation' })
   async addDomain(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @CurrentUser() ctx: AuthenticatedContext,
     @Body() dto: AddDomainDto,
   ) {
@@ -65,15 +66,15 @@ export class DomainsController {
 
   @Get()
   @ApiOperation({ summary: 'List managed domains in an organisation' })
-  async listDomains(@Param('orgId') orgId: string) {
+  async listDomains(@Param('orgId', new ParseUUIDPipe()) orgId: string) {
     return this.domainsService.listDomains(orgId);
   }
 
   @Get(':domainId')
   @ApiOperation({ summary: 'Get managed domain details and recent scans' })
   async getDomain(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
   ) {
     return this.domainsService.getDomain(domainId, orgId);
   }
@@ -82,8 +83,8 @@ export class DomainsController {
   @RequireOrgRole('OWNER', 'ADMIN', 'MEMBER')
   @ApiOperation({ summary: 'Update display metadata for a managed domain' })
   async updateDomain(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
     @CurrentUser() ctx: AuthenticatedContext,
     @Body() dto: UpdateDomainMetadataDto,
   ) {
@@ -100,8 +101,8 @@ export class DomainsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Remove a managed domain from an organisation' })
   async removeDomain(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
     return this.domainsService.removeDomain(domainId, orgId, ctx.userId);
@@ -114,8 +115,8 @@ export class DomainsController {
     summary: 'Generate a DNS TXT ownership verification challenge',
   })
   async issueVerificationChallenge(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
     return this.verificationService.issueChallenge(domainId, orgId, ctx.userId);
@@ -126,8 +127,8 @@ export class DomainsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify domain ownership via live DNS TXT lookup' })
   async verifyDomainOwnership(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
     @CurrentUser() ctx: AuthenticatedContext,
     @Req() req: Request,
   ) {
@@ -147,8 +148,8 @@ export class DomainsController {
     summary: 'Ownership gate check required before enabling monitoring',
   })
   async monitoringPreflight(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
   ) {
     return this.domainsService.checkMonitoringEligibility(domainId, orgId);
   }

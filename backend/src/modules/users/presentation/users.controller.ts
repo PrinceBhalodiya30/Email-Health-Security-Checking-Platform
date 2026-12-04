@@ -7,6 +7,7 @@ import {
   HttpStatus,
   NotFoundException,
   Param,
+  ParseUUIDPipe,
   Patch,
   UseGuards,
 } from '@nestjs/common';
@@ -130,7 +131,7 @@ export class UsersController {
   @ApiOperation({ summary: 'Revoke a specific session owned by current user' })
   async revokeSession(
     @CurrentUser() ctx: AuthenticatedContext,
-    @Param('sessionId') sessionId: string,
+    @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
   ): Promise<{ revoked: true }> {
     const res = await this.prisma.sessions.updateMany({
       where: {

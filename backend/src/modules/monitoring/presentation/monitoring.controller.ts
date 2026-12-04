@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -34,8 +35,8 @@ export class MonitoringController {
     summary: 'Enable scheduled monitoring for a verified managed domain',
   })
   async enable(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
     return this.monitoringService.enableMonitoring(orgId, domainId, ctx.userId);
@@ -46,8 +47,8 @@ export class MonitoringController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Pause scheduled monitoring for domain' })
   async pause(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
     return this.monitoringService.pauseOrResumeMonitoring(
@@ -63,8 +64,8 @@ export class MonitoringController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Resume scheduled monitoring for verified domain' })
   async resume(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
     return this.monitoringService.pauseOrResumeMonitoring(
@@ -82,8 +83,8 @@ export class MonitoringController {
     summary: 'Disable and remove scheduled monitoring for domain',
   })
   async disable(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
     return this.monitoringService.disableMonitoring(
@@ -96,8 +97,8 @@ export class MonitoringController {
   @Get()
   @ApiOperation({ summary: 'Get monitoring status for domain' })
   async getStatus(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
   ) {
     return this.monitoringService.getMonitoringStatus(orgId, domainId);
   }
@@ -105,8 +106,8 @@ export class MonitoringController {
   @Get('history')
   @ApiOperation({ summary: 'Get monitoring execution and change history' })
   async getHistory(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
   ) {
     return this.monitoringService.getMonitoringHistory(orgId, domainId);
   }

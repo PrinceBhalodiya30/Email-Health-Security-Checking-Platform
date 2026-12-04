@@ -10,6 +10,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { hashIp, sha256Hex } from '../../auth/domain/auth.types';
 import { ConfigService } from '@nestjs/config';
+import { resolveIpHashSecret } from '../../../config/env.validation';
 import { PublicScanReportView } from '../../public-scans/domain/public-scan.entity';
 import {
   mapPrismaFindingToDomain,
@@ -64,10 +65,7 @@ export class ScanClaimService {
       );
     }
 
-    const ipSecret = this.configService.get<string>(
-      'IP_HASH_SECRET',
-      'dev-ip-hash-secret-change-in-production',
-    );
+    const ipSecret = resolveIpHashSecret(this.configService);
     const ipHash = hashIp(input.clientIp, ipSecret);
     const tokenHash = sha256Hex(rawToken);
     const now = new Date();

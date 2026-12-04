@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -38,7 +39,7 @@ export class NotificationsController {
     summary: 'List monitoring & security alerts for organisation',
   })
   async listAlerts(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @Query() query: ListAlertsQueryDto,
   ) {
     return this.notificationsService.listAlerts(orgId, query);
@@ -47,8 +48,8 @@ export class NotificationsController {
   @Get('alerts/:alertId')
   @ApiOperation({ summary: 'Get alert details' })
   async getAlert(
-    @Param('orgId') orgId: string,
-    @Param('alertId') alertId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('alertId', new ParseUUIDPipe()) alertId: string,
   ) {
     return this.notificationsService.getAlert(orgId, alertId);
   }
@@ -58,8 +59,8 @@ export class NotificationsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Acknowledge / suppress an alert' })
   async suppressAlert(
-    @Param('orgId') orgId: string,
-    @Param('alertId') alertId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('alertId', new ParseUUIDPipe()) alertId: string,
   ) {
     return this.notificationsService.suppressAlert(orgId, alertId);
   }
@@ -67,7 +68,7 @@ export class NotificationsController {
   @Get('preferences')
   @ApiOperation({ summary: 'Get current user notification preferences in org' })
   async getPreferences(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
     return this.notificationsService.getPreferences(orgId, ctx.userId);
@@ -78,7 +79,7 @@ export class NotificationsController {
     summary: 'Update current user notification preferences in org',
   })
   async updatePreferences(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @CurrentUser() ctx: AuthenticatedContext,
     @Body() dto: UpdateNotificationPreferencesDto,
   ) {
@@ -88,7 +89,7 @@ export class NotificationsController {
   @Get('delivery-logs')
   @ApiOperation({ summary: 'List notification email delivery history' })
   async listDeliveryLogs(
-    @Param('orgId') orgId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
     return this.notificationsService.listDeliveryLogs(orgId, ctx.userId);

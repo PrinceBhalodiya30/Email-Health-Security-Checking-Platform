@@ -3,6 +3,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { apiRequest } from '@/lib/api/client';
+import {
+  clearPendingClaimScan,
+  clearPendingInvite,
+} from '@/lib/auth/scan-token-store';
 
 export interface AuthMembership {
   organisationId: string;
@@ -49,10 +53,17 @@ export function useLogoutMutation() {
   const queryClient = useQueryClient();
   const router = useRouter();
   return useMutation({
-    mutationFn: () => apiRequest<{ loggedOut: true }>('/auth/logout', { method: 'POST' }),
-    onSuccess: () => {
+    mutationFn: () =>
+      apiRequest<{ loggedOut: true }>('/auth/logout', {
+        method: 'POST',
+        skipAuthRefresh: true,
+      }),
+    onSettled: async () => {
+      await queryClient.cancelQueries();
+      clearPendingClaimScan();
+      clearPendingInvite();
       queryClient.clear();
-      router.push('/login');
+      router.replace('/login');
     },
   });
 }

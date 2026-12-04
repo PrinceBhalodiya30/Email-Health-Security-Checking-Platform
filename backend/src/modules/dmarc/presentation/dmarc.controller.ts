@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -45,8 +46,8 @@ export class DmarcController {
     summary: 'Ingest a DMARC aggregate XML/gzip report for a verified domain',
   })
   async ingestReport(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
     @CurrentUser() ctx: AuthenticatedContext,
     @Body() dto: IngestDmarcReportDto,
   ) {
@@ -69,8 +70,8 @@ export class DmarcController {
   @Get('summary')
   @ApiOperation({ summary: 'Get DMARC aggregate report statistics for domain' })
   async getSummary(
-    @Param('orgId') orgId: string,
-    @Param('domainId') domainId: string,
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Param('domainId', new ParseUUIDPipe()) domainId: string,
   ) {
     return this.dmarcService.getSummary(orgId, domainId);
   }

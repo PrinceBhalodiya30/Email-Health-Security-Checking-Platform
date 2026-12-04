@@ -7,19 +7,15 @@ import {
   Clock,
   Loader2,
   Lock,
-  ShieldOff,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { StatusBadge } from '@/components/ui/badge';
-import { Button, getButtonClassName } from '@/components/ui/button';
+import { getButtonClassName } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { useAuthSession } from '@/features/auth/use-auth';
-import {
-  usePublicScanStatusQuery,
-  useRevokePublicScanMutation,
-} from '@/features/scanner/hooks/use-public-scan';
+import { usePublicScanStatusQuery } from '@/features/scanner/hooks/use-public-scan';
 import { ApiError, apiRequest } from '@/lib/api/client';
 import {
   clearPendingClaimScan,
@@ -75,7 +71,6 @@ export function ScanProgressTracker({ scanId }: Readonly<{ scanId: string }>) {
   }, [scanId]);
 
   const statusQuery = usePublicScanStatusQuery(scanId, token ?? null);
-  const revokeMutation = useRevokePublicScanMutation(scanId, token ?? null);
 
   useEffect(() => {
     const status = statusQuery.data?.status;
@@ -153,31 +148,6 @@ export function ScanProgressTracker({ scanId }: Readonly<{ scanId: string }>) {
     );
   }
 
-  if (revokeMutation.isSuccess) {
-    return (
-      <div className="mx-auto max-w-2xl px-4 py-16">
-        <Card variant="elevated" className="text-center">
-          <ShieldOff
-            className="mx-auto h-10 w-10 text-on-surface-muted"
-            aria-hidden="true"
-          />
-          <h1 className="mt-4 text-[24px] font-semibold">
-            Report Access Revoked
-          </h1>
-          <p className="mt-2 text-[15px] text-on-surface-subtle">
-            This scan&apos;s capability token has been revoked and can no longer
-            be accessed.
-          </p>
-          <div className="mt-6 flex justify-center">
-            <Link href="/" className={getButtonClassName('primary', 'md')}>
-              Run a New Scan
-            </Link>
-          </div>
-        </Card>
-      </div>
-    );
-  }
-
   if (statusQuery.error) {
     const err = statusQuery.error;
     const isDenied = err instanceof ApiError && err.statusCode === 403;
@@ -237,14 +207,6 @@ export function ScanProgressTracker({ scanId }: Readonly<{ scanId: string }>) {
           </div>
           <div className="flex flex-wrap items-center gap-3">
             {data && <StatusBadge status={data.status} />}
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={revokeMutation.isPending}
-              onClick={() => revokeMutation.mutate()}
-            >
-              Revoke Access
-            </Button>
           </div>
         </div>
 

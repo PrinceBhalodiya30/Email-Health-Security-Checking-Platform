@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   UseGuards,
@@ -36,7 +37,7 @@ export class FixWizardController {
     summary: 'Create or retrieve an authorised Fix Plan from a scan',
   })
   async createFromScan(
-    @Param('scanId') scanId: string,
+    @Param('scanId', new ParseUUIDPipe()) scanId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
     return this.fixPlanService.createOrGetFixPlan(scanId, ctx.userId);
@@ -45,7 +46,7 @@ export class FixWizardController {
   @Get('by-scan/:scanId')
   @ApiOperation({ summary: 'Retrieve an authorised Fix Plan for a scan' })
   async getByScan(
-    @Param('scanId') scanId: string,
+    @Param('scanId', new ParseUUIDPipe()) scanId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
     return this.fixPlanService.getFixPlan(scanId, ctx.userId);
@@ -57,8 +58,8 @@ export class FixWizardController {
       'Mark user-confirmed step progress (separate from technical rescan verification)',
   })
   async updateStep(
-    @Param('scanId') scanId: string,
-    @Param('stepId') stepId: string,
+    @Param('scanId', new ParseUUIDPipe()) scanId: string,
+    @Param('stepId', new ParseUUIDPipe()) stepId: string,
     @CurrentUser() ctx: AuthenticatedContext,
     @Body() dto: UpdateFixStepProgressDto,
   ) {

@@ -15,7 +15,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiOperation,
+  ApiTags,
+  ApiTooManyRequestsResponse,
+} from '@nestjs/swagger';
 import { plainToInstance } from 'class-transformer';
 import { CookieOptions, Request, Response } from 'express';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
@@ -43,6 +47,7 @@ import {
 import { CsrfGuard } from './guards/csrf.guard';
 import {
   AuthUserViewDto,
+  GoogleOAuthCallbackQueryDto,
   RequestMagicLinkDto,
   VerifyMagicLinkDto,
 } from './dto/auth.dto';
@@ -105,6 +110,9 @@ export class AuthController {
   @Post('verify')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify a magic-link token or 6-digit OTP code' })
+  @ApiTooManyRequestsResponse({
+    description: 'Too many verification attempts; Retry-After header included',
+  })
   async verifyMagicLink(
     @Body() dto: VerifyMagicLinkDto,
     @Req() req: Request,
@@ -142,6 +150,18 @@ export class AuthController {
 
       return { user: userView, csrfToken: result.credentials.csrfToken };
     } catch (error) {
+      if (error instanceof AuthRateLimitError) {
+        res.setHeader('Retry-After', String(error.retryAfterSeconds));
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.TOO_MANY_REQUESTS,
+            error: 'Too Many Requests',
+            message: error.message,
+            retryAfterSeconds: error.retryAfterSeconds,
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
       if (
         error instanceof InvalidMagicLinkError ||
         error instanceof InvalidEmailError
@@ -174,8 +194,7 @@ export class AuthController {
   @Get('google/callback')
   @ApiOperation({ summary: 'Handle Google OAuth callback and issue session' })
   async googleOAuthCallback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
+    @Query() query: GoogleOAuthCallbackQueryDto,
     @Req() req: AuthenticatedRequest,
     @Res() res: Response,
   ): Promise<void> {
@@ -188,14 +207,14 @@ export class AuthController {
       path: '/api/auth/google',
     });
 
-    if (!code || !state) {
+    if (!query.code || !query.state) {
       throw new BadRequestException('Missing OAuth code or state.');
     }
 
     try {
       const result = await this.authService.completeGoogleOAuth({
-        code,
-        state,
+        code: query.code,
+        state: query.state,
         expectedState,
         clientIp,
         userAgent,

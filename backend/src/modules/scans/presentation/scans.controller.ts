@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Post,
   Query,
   Req,
@@ -42,7 +43,7 @@ export class ScansController {
     summary: 'Claim an anonymous public scan into an authorised organisation',
   })
   async claimScan(
-    @Param('scanId') scanId: string,
+    @Param('scanId', new ParseUUIDPipe()) scanId: string,
     @Body() dto: ClaimScanDto,
     @CurrentUser() ctx: AuthenticatedContext,
     @Req() req: Request,
@@ -85,7 +86,7 @@ export class ScansController {
   @Get(':scanId/report')
   @ApiOperation({ summary: 'Get authenticated report for a claimed scan' })
   async getClaimedReport(
-    @Param('scanId') scanId: string,
+    @Param('scanId', new ParseUUIDPipe()) scanId: string,
     @CurrentUser() ctx: AuthenticatedContext,
   ): Promise<PublicScanReportView> {
     return this.scanClaimService.getAuthenticatedScanReport(scanId, ctx.userId);
@@ -97,7 +98,7 @@ export class ScansController {
     summary: 'Explicitly link a claimed scan to a managed organisation domain',
   })
   async linkDomain(
-    @Param('scanId') scanId: string,
+    @Param('scanId', new ParseUUIDPipe()) scanId: string,
     @Body() dto: LinkScanDomainDto,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {

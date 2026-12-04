@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { resolveIpHashSecret } from '../../../config/env.validation';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import {
   DNS_RESOLVER,
@@ -225,10 +226,7 @@ export class DomainVerificationService {
       };
     }
 
-    const ipSecret = this.configService.get<string>(
-      'IP_HASH_SECRET',
-      'dev-ip-hash-secret-change-in-production',
-    );
+    const ipSecret = resolveIpHashSecret(this.configService);
     const ipHash = hashIp(clientIp, ipSecret);
 
     const verifiedAt = await this.prisma.$transaction(async (tx) => {

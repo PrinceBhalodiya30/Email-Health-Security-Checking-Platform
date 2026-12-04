@@ -1,3 +1,5 @@
+import { Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { plainToInstance, Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
@@ -10,6 +12,9 @@ import {
   Min,
   validateSync,
 } from 'class-validator';
+
+export const DEV_IP_HASH_SECRET_DEFAULT =
+  'dev-ip-hash-secret-change-in-production';
 
 export enum NodeEnvironment {
   Development = 'development',
@@ -102,7 +107,7 @@ export class EnvironmentVariables {
 
   @IsString()
   @IsOptional()
-  IP_HASH_SECRET: string = 'dev-ip-hash-secret-change-in-production';
+  IP_HASH_SECRET: string = DEV_IP_HASH_SECRET_DEFAULT;
 
   @Type(() => Number)
   @IsInt()
@@ -168,6 +173,27 @@ export class EnvironmentVariables {
   @Max(120)
   @IsOptional()
   AUTH_MAGIC_LINK_TTL_MINUTES: number = 15;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  @IsOptional()
+  AUTH_VERIFY_RATE_LIMIT_PER_IP: number = 30;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  @IsOptional()
+  AUTH_VERIFY_RATE_LIMIT_PER_EMAIL: number = 10;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  @IsOptional()
+  AUTH_VERIFY_MAX_FAILED_ATTEMPTS_PER_CODE: number = 5;
 
   @Type(() => Number)
   @IsInt()
@@ -271,5 +297,49 @@ export function validateEnv(
     throw new Error(`Environment configuration validation failed: ${details}`);
   }
 
+  const rawIpSecret = config.IP_HASH_SECRET;
+  const trimmedIpSecret =
+    typeof rawIpSecret === 'string' ? rawIpSecret.trim() : '';
+
+  if (validatedConfig.NODE_ENV === NodeEnvironment.Production) {
+    if (
+      !trimmedIpSecret ||
+      trimmedIpSecret === DEV_IP_HASH_SECRET_DEFAULT ||
+      trimmedIpSecret.length < 32
+    ) {
+      throw new Error(
+        'Environment configuration validation failed: IP_HASH_SECRET must be set to a non-default random value of at least 32 characters when NODE_ENV=production',
+      );
+    }
+  } else if (
+    !trimmedIpSecret ||
+    trimmedIpSecret === DEV_IP_HASH_SECRET_DEFAULT
+  ) {
+    new Logger('EnvValidation').warn(
+      'Using development default for IP_HASH_SECRET; set a random 32+ character value before deploying to production.',
+    );
+  }
+
   return validatedConfig;
+}
+
+export function resolveIpHashSecret(configService: ConfigService): string {
+  const nodeEnv = configService.get<string>('NODE_ENV', 'development');
+  const raw = configService.get<string>('IP_HASH_SECRET', '');
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+
+  if (nodeEnv === String(NodeEnvironment.Production)) {
+    if (
+      !trimmed ||
+      trimmed === DEV_IP_HASH_SECRET_DEFAULT ||
+      trimmed.length < 32
+    ) {
+      throw new Error(
+        'IP_HASH_SECRET must be set to a non-default random value of at least 32 characters in production',
+      );
+    }
+    return trimmed;
+  }
+
+  return trimmed || DEV_IP_HASH_SECRET_DEFAULT;
 }

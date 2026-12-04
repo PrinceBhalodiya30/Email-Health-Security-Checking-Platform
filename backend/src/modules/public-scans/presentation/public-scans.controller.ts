@@ -10,6 +10,7 @@ import {
   HttpException,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Post,
   Req,
   ServiceUnavailableException,
@@ -106,7 +107,7 @@ export class PublicScansController {
   })
   @ApiOkResponse({ description: 'Public-safe scan status' })
   async getScanStatus(
-    @Param('scanId') scanId: string,
+    @Param('scanId', new ParseUUIDPipe()) scanId: string,
     @Headers('x-scan-token') scanToken: string | undefined,
   ): Promise<PublicScanStatusView> {
     try {
@@ -128,7 +129,7 @@ export class PublicScansController {
   })
   @ApiOkResponse({ description: 'Basic public scan report' })
   async getScanReport(
-    @Param('scanId') scanId: string,
+    @Param('scanId', new ParseUUIDPipe()) scanId: string,
     @Headers('x-scan-token') scanToken: string | undefined,
   ): Promise<PublicScanReportView> {
     try {
@@ -154,7 +155,7 @@ export class PublicScansController {
   })
   @ApiOkResponse({ description: 'Public scan capability token revoked' })
   async revokeScanAccess(
-    @Param('scanId') scanId: string,
+    @Param('scanId', new ParseUUIDPipe()) scanId: string,
     @Headers('x-scan-token') scanToken: string | undefined,
   ): Promise<{ revoked: true }> {
     try {

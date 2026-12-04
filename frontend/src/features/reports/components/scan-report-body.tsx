@@ -48,6 +48,24 @@ const MAIN_FIX_CHECK_TYPES = new Set([
   'FORGOTTEN_SERVICES',
 ]);
 
+const DKIM_UNASSESSED_MESSAGE =
+  "We couldn't check DKIM automatically. Each email system uses its own name for its signature, and we didn't find a common one.";
+const DKIM_UNASSESSED_DETAIL =
+  'Your email system or host can tell you the name. A test email will be able to check it for you.';
+const LOOKALIKE_NEXT_STEP =
+  "We can't tell who owns these domains. If you don't own them, ask your registrar or a professional what to do. Similar domains are common and not always a threat.";
+
+type CheckFilterTab = 'attention' | 'passed' | 'all';
+
+interface ReportFixItem {
+  affectedCheck: string;
+  title: string;
+  severity: string;
+  reason: string;
+  suggestedAction: string;
+  limitationsOrPrerequisites: string;
+}
+
 function gradeBadgeClasses(grade: string | null): string {
   switch (grade) {
     case 'A':
@@ -69,23 +87,29 @@ function formatCheckScore(
   maxScore: number | null,
   status?: string,
 ): string {
-  if (status?.toUpperCase() === 'INFO') {
-    return 'Not scored';
-  }
-  if (score !== null && maxScore !== null) {
-    return `${score}/${maxScore}`;
-  }
-  if (maxScore !== null) {
-    return `—/${maxScore}`;
-  }
+  if (status?.toUpperCase() === 'INFO') return 'Not scored';
+  if (score !== null && maxScore !== null) return `${score}/${maxScore}`;
+  if (maxScore !== null) return `—/${maxScore}`;
   return '—';
+}
+
+function getCheckScoreColorClass(status?: string): string {
+  if (status === 'FAIL' || status === 'ERROR') return 'text-error';
+  if (status === 'SKIPPED' || status === 'NOT_ASSESSED') {
+    return 'text-on-surface-muted';
+  }
+  return 'text-on-surface';
+}
+
+function getEvidenceHighlightClass(highlight?: 'error' | 'warn'): string {
+  if (highlight === 'error') return 'font-bold text-error';
+  if (highlight === 'warn') return 'font-semibold text-warn';
+  return 'text-on-surface';
 }
 
 async function copyTextSafely(text: string): Promise<boolean> {
   try {
-    if (!navigator.clipboard?.writeText) {
-      return false;
-    }
+    if (!navigator.clipboard?.writeText) return false;
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
@@ -96,8 +120,14 @@ async function copyTextSafely(text: string): Promise<boolean> {
 function CopyTextButton({
   text,
   label = 'Copy',
+  buttonText = 'Copy',
   compact = false,
-}: Readonly<{ text: string; label?: string; compact?: boolean }>) {
+}: Readonly<{
+  text: string;
+  label?: string;
+  buttonText?: string;
+  compact?: boolean;
+}>) {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
 
@@ -143,14 +173,14 @@ function CopyTextButton({
         type="button"
         onClick={() => void handleCopy()}
         aria-label={label}
-        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-outline bg-surface px-2.5 py-1 text-[11px] font-semibold text-on-surface transition-colors hover:bg-surface-subtle"
+        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-outline bg-surface px-2.5 py-1 text-[11px] font-semibold text-on-surface transition-colors hover:bg-surface-muted"
       >
         {copied ? (
           <Check className="h-3.5 w-3.5 text-pass" aria-hidden="true" />
         ) : (
           <Copy className="h-3.5 w-3.5" aria-hidden="true" />
         )}
-        <span>{copied ? 'Copied' : 'Copy'}</span>
+        <span>{copied ? 'Copied' : buttonText}</span>
       </button>
       {copyError && (
         <span role="alert" className="text-[11px] text-error">
@@ -193,18 +223,9 @@ function severityLabel(severity: string): string {
 
 function RecommendationSeverityBadge({
   severity,
-  subtle = false,
-}: Readonly<{ severity: string; subtle?: boolean }>) {
+}: Readonly<{ severity: string }>) {
   const normalized = severity.toUpperCase();
   const label = severityLabel(normalized);
-
-  if (subtle) {
-    return (
-      <span className="inline-flex shrink-0 items-center rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.3px] whitespace-nowrap text-on-surface-muted">
-        {label}
-      </span>
-    );
-  }
 
   let container = 'bg-surface-muted text-on-surface-muted';
   if (normalized === 'CRITICAL' || normalized === 'HIGH') {
@@ -222,166 +243,6 @@ function RecommendationSeverityBadge({
   );
 }
 
-function formatWebAddressSummary(ipv4: string[], ipv6: string[]) {
-  const parts: string[] = [];
-  if (ipv4.length > 0) parts.push(`${ipv4.length} IPv4`);
-  if (ipv6.length > 0) parts.push(`${ipv6.length} IPv6`);
-  const badge = parts.length > 0 ? parts.join(' + ') : 'No A/AAAA';
-
-  let description = 'No web A or AAAA records were found at the root domain.';
-  if (ipv4.length > 0 && ipv6.length > 0) {
-    description =
-      'Your storefront resolves over both modern IPv6 and standard IPv4 networks.';
-  } else if (ipv4.length > 0) {
-    description = 'Your storefront resolves over standard IPv4.';
-  } else if (ipv6.length > 0) {
-    description = 'Your storefront resolves over IPv6.';
-  }
-
-  return { badge, description };
-}
-
-function formatNameserverSummary(nameservers: string[]) {
-  const count = nameservers.length;
-  const badge = `${count} ${count === 1 ? 'nameserver' : 'nameservers'}`;
-
-  let description = 'No nameserver records were returned for this domain.';
-  if (count >= 2) {
-    description = `Served by ${count} nameservers so one failing won't take your domain offline.`;
-  } else if (count === 1) {
-    description =
-      'Only 1 nameserver found — if it goes offline, your website and email will stop resolving.';
-  }
-
-  return { badge, description };
-}
-
-function DomainBasicsSection({
-  basics,
-}: Readonly<{ basics: DomainBasicsSummary }>) {
-  const [showWebDetails, setShowWebDetails] = useState(false);
-  const [showNsDetails, setShowNsDetails] = useState(false);
-
-  const web = formatWebAddressSummary(basics.ipv4, basics.ipv6);
-  const ns = formatNameserverSummary(basics.nameservers);
-  const dnsProviderNote = describeDnsProvider(basics.nameservers);
-  const hasWebRecords = basics.ipv4.length > 0 || basics.ipv6.length > 0;
-  const hasNsRecords = basics.nameservers.length > 0;
-
-  return (
-    <section aria-labelledby="domain-basics-heading" className="flex flex-col gap-3">
-      <div className="flex flex-col gap-0.5">
-        <h2
-          id="domain-basics-heading"
-          className="text-[18px] font-semibold leading-[26px] text-on-surface"
-        >
-          Domain Basics
-        </h2>
-        <p className="text-[13px] text-on-surface-muted">
-          Informational only — not included in your email score
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 items-stretch gap-5 md:grid-cols-2">
-        <article className="flex h-full flex-col justify-between gap-3 rounded-2xl border border-outline-subtle bg-surface p-5">
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Globe className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
-                <h3 className="text-[15px] font-semibold text-on-surface">
-                  Web address
-                </h3>
-              </div>
-              <span className="whitespace-nowrap rounded-full bg-surface-muted px-2.5 py-0.5 font-mono text-[12px] text-on-surface-subtle">
-                {web.badge}
-              </span>
-            </div>
-            <p className="text-[13px] text-on-surface-subtle">
-              {web.description}
-            </p>
-          </div>
-          {hasWebRecords && (
-            <div>
-              <button
-                type="button"
-                aria-expanded={showWebDetails}
-                onClick={() => setShowWebDetails((prev) => !prev)}
-                className="cursor-pointer text-[12px] font-semibold text-primary hover:text-primary-hover print:hidden"
-              >
-                {showWebDetails ? 'Hide details' : 'Show details'}
-              </button>
-              <div
-                className={
-                  showWebDetails
-                    ? 'mt-2 border-t border-outline-subtle pt-2 font-mono text-[12px] text-on-surface-muted'
-                    : 'mt-2 hidden border-t border-outline-subtle pt-2 font-mono text-[12px] text-on-surface-muted print:block'
-                }
-              >
-                {basics.ipv4.length > 0 && `A: ${basics.ipv4.join(', ')}`}
-                {basics.ipv4.length > 0 && basics.ipv6.length > 0 && ' • '}
-                {basics.ipv6.length > 0 && `AAAA: ${basics.ipv6.join(', ')}`}
-              </div>
-            </div>
-          )}
-        </article>
-
-        <article className="flex h-full flex-col justify-between gap-3 rounded-2xl border border-outline-subtle bg-surface p-5">
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Server className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
-                <h3 className="text-[15px] font-semibold text-on-surface">
-                  Nameservers
-                </h3>
-              </div>
-              <span className="whitespace-nowrap rounded-full bg-surface-muted px-2.5 py-0.5 font-mono text-[12px] text-on-surface-subtle">
-                {ns.badge}
-              </span>
-            </div>
-            <p className="text-[13px] text-on-surface-subtle">
-              {dnsProviderNote ?? ns.description}
-            </p>
-          </div>
-          {hasNsRecords && (
-            <div>
-              <button
-                type="button"
-                aria-expanded={showNsDetails}
-                onClick={() => setShowNsDetails((prev) => !prev)}
-                className="cursor-pointer text-[12px] font-semibold text-primary hover:text-primary-hover print:hidden"
-              >
-                {showNsDetails ? 'Hide details' : 'Show details'}
-              </button>
-              <div
-                className={
-                  showNsDetails
-                    ? 'mt-2 break-all border-t border-outline-subtle pt-2 font-mono text-[12px] text-on-surface-muted'
-                    : 'mt-2 hidden break-all border-t border-outline-subtle pt-2 font-mono text-[12px] text-on-surface-muted print:block'
-                }
-              >
-                {basics.nameservers.join(', ')}
-              </div>
-            </div>
-          )}
-        </article>
-      </div>
-    </section>
-  );
-}
-
-const DKIM_UNASSESSED_MESSAGE =
-  "We couldn't check DKIM automatically. Each email system uses its own name for its signature, and we didn't find a common one.";
-const DKIM_UNASSESSED_DETAIL =
-  'Your email system or host can tell you the name. A test email will be able to check it for you.';
-const LOOKALIKE_NEXT_STEP =
-  "We can't tell who owns these domains. If you don't own them, ask your registrar or a professional what to do. Similar domains are common and not always a threat.";
-
-function getEvidenceHighlightClass(highlight?: 'error' | 'warn'): string {
-  if (highlight === 'error') return 'font-bold text-error';
-  if (highlight === 'warn') return 'font-semibold text-warn';
-  return 'text-on-surface';
-}
-
 function CheckEvidenceList({
   evidenceRows,
   observedValue,
@@ -395,16 +256,16 @@ function CheckEvidenceList({
   return (
     <div className="space-y-2">
       {observedValue && !hasRows && (
-        <p className="overflow-x-auto rounded-xl bg-surface p-3 font-mono text-[12px] text-on-surface">
+        <p className="overflow-x-auto rounded-lg bg-surface p-3 font-mono text-[12px] text-on-surface">
           {observedValue}
         </p>
       )}
       {evidenceRows && evidenceRows.length > 0 && (
-        <dl className="divide-y divide-outline-subtle overflow-hidden rounded-xl bg-surface">
+        <dl className="divide-y divide-outline-subtle overflow-hidden rounded-lg border border-outline-subtle bg-surface">
           {evidenceRows.map((row, idx) => (
             <div
               key={`${row.label}-${idx}`}
-              className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+              className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
             >
               <dt className="shrink-0 text-[13px] text-on-surface-muted sm:w-48">
                 {row.label}
@@ -431,14 +292,6 @@ function CheckEvidenceList({
       )}
     </div>
   );
-}
-
-function getCheckScoreColorClass(status?: string): string {
-  if (status === 'FAIL' || status === 'ERROR') return 'text-error';
-  if (status === 'SKIPPED' || status === 'NOT_ASSESSED') {
-    return 'text-on-surface-muted';
-  }
-  return 'text-on-surface';
 }
 
 function CheckRow({
@@ -484,8 +337,6 @@ function CheckRow({
     isDkimUnassessed ? DKIM_UNASSESSED_DETAIL : null,
   ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
 
-  const scoreColorClass = getCheckScoreColorClass(check.status);
-
   return (
     <div>
       <button
@@ -508,7 +359,9 @@ function CheckRow({
 
         <div className="flex shrink-0 items-center gap-3">
           <span
-            className={`font-mono text-[12px] font-medium tabular-nums ${scoreColorClass}`}
+            className={`font-mono text-[12px] font-medium tabular-nums ${getCheckScoreColorClass(
+              check.status,
+            )}`}
           >
             {scoreDisplay}
           </span>
@@ -519,8 +372,8 @@ function CheckRow({
       <div
         className={
           expanded
-            ? 'flex flex-col gap-4 border-t border-outline-subtle bg-surface-subtle px-6 pb-6 pt-3'
-            : 'hidden flex-col gap-4 border-t border-outline-subtle bg-surface-subtle px-6 pb-6 pt-3 print:flex'
+            ? 'flex flex-col gap-4 border-t border-outline-subtle bg-surface-subtle px-6 pb-5 pt-3'
+            : 'hidden flex-col gap-4 border-t border-outline-subtle bg-surface-subtle px-6 pb-5 pt-3 print:flex'
         }
       >
         {hasRawEvidence && (
@@ -574,11 +427,11 @@ function CheckRow({
         )}
 
         {activeTab === 'raw' && hasRawEvidence ? (
-          <pre className="max-h-72 overflow-x-auto rounded-xl bg-surface p-4 font-mono text-[12px] text-on-surface print:hidden">
+          <pre className="max-h-72 overflow-x-auto rounded-lg border border-outline-subtle bg-surface p-3.5 font-mono text-[12px] text-on-surface print:hidden">
             {JSON.stringify(check.evidenceSummary, null, 2)}
           </pre>
         ) : (
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-3">
             {isLookalikeInfo && (
               <p className="border-l-2 border-outline pl-3 text-[13px] text-on-surface-subtle">
                 {LOOKALIKE_NEXT_STEP}
@@ -626,38 +479,28 @@ function CheckRow({
   );
 }
 
-interface ReportFixItem {
-  affectedCheck: string;
-  title: string;
-  severity: string;
-  reason: string;
-  suggestedAction: string;
-  limitationsOrPrerequisites: string;
-}
-
-function TopFixesSection({
+function RecommendedFixesSection({
   recommendations,
   domain,
   checks,
   dnsHostGuide,
-  showAllFixes,
-  onToggleShowAll,
   expandedFixes,
   onToggleFix,
+  onExpandAll,
 }: Readonly<{
   recommendations: ReportFixItem[];
   domain: string;
   checks: PublicScanCheck[];
   dnsHostGuide: { provider: string | null; steps: string };
-  showAllFixes: boolean;
-  onToggleShowAll: () => void;
   expandedFixes: Set<string>;
   onToggleFix: (key: string) => void;
+  onExpandAll: () => void;
 }>) {
   if (recommendations.length === 0) return null;
-  const visibleFixes = showAllFixes
-    ? recommendations
-    : recommendations.slice(0, 3);
+
+  const allExpanded = recommendations.every((r) =>
+    expandedFixes.has(`${r.affectedCheck}-${r.title}`),
+  );
 
   return (
     <section aria-labelledby="recommendations-heading" className="flex flex-col gap-3">
@@ -666,23 +509,21 @@ function TopFixesSection({
           id="recommendations-heading"
           className="text-[18px] font-semibold leading-[26px] text-on-surface"
         >
-          Top fixes ({recommendations.length})
+          Recommended fixes ({recommendations.length})
         </h2>
-        {recommendations.length > 3 && (
+        {recommendations.length > 1 && (
           <button
             type="button"
-            onClick={onToggleShowAll}
+            onClick={onExpandAll}
             className="cursor-pointer text-[13px] font-semibold text-primary hover:text-primary-hover print:hidden"
           >
-            {showAllFixes
-              ? 'Show top 3'
-              : `Show all (${recommendations.length})`}
+            {allExpanded ? 'Collapse all' : 'Expand all'}
           </button>
         )}
       </div>
 
-      <div className="divide-y divide-outline-subtle overflow-hidden rounded-2xl border border-outline-subtle bg-surface">
-        {visibleFixes.map((rec, index) => {
+      <div className="divide-y divide-outline-subtle overflow-hidden rounded-xl border border-outline-subtle bg-surface">
+        {recommendations.map((rec, index) => {
           const fixKey = `${rec.affectedCheck}-${rec.title}`;
           const isOpen = expandedFixes.has(fixKey);
           const dnsRecord = getSuggestedDnsRecord(
@@ -690,6 +531,10 @@ function TopFixesSection({
             domain,
             checks,
           );
+          const providerTitle = dnsHostGuide.provider
+            ? ` in ${dnsHostGuide.provider}`
+            : '';
+
           return (
             <div key={fixKey}>
               <button
@@ -716,80 +561,55 @@ function TopFixesSection({
               <div
                 className={
                   isOpen
-                    ? 'flex flex-col gap-5 bg-surface px-6 pb-6 pt-2'
-                    : 'hidden flex-col gap-5 bg-surface px-6 pb-6 pt-2 print:flex'
+                    ? 'flex flex-col gap-4 bg-surface px-6 pb-6 pt-1'
+                    : 'hidden flex-col gap-4 bg-surface px-6 pb-6 pt-1 print:flex'
                 }
               >
                 <p className="text-[15px] leading-[22px] text-on-surface-subtle">
-                  {rec.reason}
+                  {rec.reason} {rec.suggestedAction}
                 </p>
 
-                <div className="flex items-start justify-between gap-4 rounded-xl bg-surface-subtle p-4">
-                  <div className="flex min-w-0 flex-col gap-1">
-                    <span className="text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted">
-                      Suggested Action
-                    </span>
-                    <p className="break-words text-[13px] text-on-surface">
-                      {rec.suggestedAction}
-                    </p>
-                  </div>
-                  <CopyTextButton
-                    text={rec.suggestedAction}
-                    label={`Copy suggested action for ${rec.title}`}
-                    compact
-                  />
-                </div>
-
                 {dnsRecord && (
-                  <div className="flex flex-col gap-2.5">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="flex flex-col gap-0.5">
+                  <div className="overflow-hidden rounded-lg border border-outline-subtle bg-surface-subtle">
+                    <div className="flex items-center justify-between gap-4 border-b border-outline-subtle px-4 py-2.5">
+                      <div className="min-w-0">
                         <span className="text-[13px] font-semibold text-on-surface">
-                          DNS record to add
-                          {dnsHostGuide.provider
-                            ? ` (${dnsHostGuide.provider})`
-                            : ''}
+                          Add {dnsRecord.recordType} record{providerTitle}
                         </span>
-                        <span className="text-[13px] text-on-surface-muted">
+                        <p className="text-[12px] text-on-surface-muted">
                           {dnsHostGuide.steps}
-                        </span>
+                        </p>
                       </div>
                       <CopyTextButton
                         text={dnsRecord.value}
                         label={`Copy ${dnsRecord.recordType} record value`}
+                        buttonText="Copy value"
                       />
                     </div>
-
-                    <div className="divide-y divide-outline-subtle overflow-hidden rounded-xl bg-surface-subtle">
-                      <div className="grid grid-cols-12 items-center gap-4 px-4 py-2.5">
-                        <span className="col-span-3 text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted sm:col-span-2">
-                          Type
-                        </span>
-                        <code className="col-span-9 font-mono text-[12px] text-on-surface sm:col-span-10">
-                          {dnsRecord.recordType}
-                        </code>
-                      </div>
-                      <div className="grid grid-cols-12 items-center gap-4 px-4 py-2.5">
-                        <span className="col-span-3 text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted sm:col-span-2">
-                          Host
-                        </span>
-                        <code className="col-span-9 font-mono text-[12px] text-on-surface sm:col-span-10">
-                          {dnsRecord.host}
-                        </code>
-                      </div>
-                      <div className="grid grid-cols-12 items-center gap-4 px-4 py-2.5">
-                        <span className="col-span-3 text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted sm:col-span-2">
-                          Value
-                        </span>
-                        <code className="col-span-9 break-all font-mono text-[12px] text-on-surface sm:col-span-10">
-                          {dnsRecord.value}
-                        </code>
-                      </div>
+                    <div className="grid grid-cols-12 items-center gap-x-4 gap-y-2 px-4 py-3">
+                      <span className="col-span-3 text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted sm:col-span-2">
+                        Type
+                      </span>
+                      <code className="col-span-9 font-mono text-[12px] text-on-surface sm:col-span-10">
+                        {dnsRecord.recordType}
+                      </code>
+                      <span className="col-span-3 text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted sm:col-span-2">
+                        Host
+                      </span>
+                      <code className="col-span-9 font-mono text-[12px] text-on-surface sm:col-span-10">
+                        {dnsRecord.host}
+                      </code>
+                      <span className="col-span-3 text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted sm:col-span-2">
+                        Value
+                      </span>
+                      <code className="col-span-9 break-all font-mono text-[12px] text-on-surface sm:col-span-10">
+                        {dnsRecord.value}
+                      </code>
                     </div>
                   </div>
                 )}
 
-                <p className="text-[13px] text-on-surface-muted">
+                <p className="text-[12px] text-on-surface-muted">
                   <strong className="text-on-surface-subtle">
                     Safety note:
                   </strong>{' '}
@@ -804,179 +624,314 @@ function TopFixesSection({
   );
 }
 
-function ChecksGroupedSection({
+function DiagnosticChecksSection({
   totalCount,
-  failingChecks,
-  warningChecks,
-  passingChecks,
-  extraProtectionChecks,
-  allChecksExpanded,
-  showPassedChecks,
+  attentionChecks,
+  passedChecks,
+  allChecks,
+  activeTab,
+  onSelectTab,
   expandedChecks,
-  onToggleAll,
-  onTogglePassed,
   onToggleCheck,
 }: Readonly<{
   totalCount: number;
-  failingChecks: PublicScanCheck[];
-  warningChecks: PublicScanCheck[];
-  passingChecks: PublicScanCheck[];
-  extraProtectionChecks: PublicScanCheck[];
-  allChecksExpanded: boolean;
-  showPassedChecks: boolean;
+  attentionChecks: PublicScanCheck[];
+  passedChecks: PublicScanCheck[];
+  allChecks: PublicScanCheck[];
+  activeTab: CheckFilterTab;
+  onSelectTab: (tab: CheckFilterTab) => void;
   expandedChecks: Set<string>;
-  onToggleAll: () => void;
-  onTogglePassed: () => void;
   onToggleCheck: (checkType: string) => void;
 }>) {
-  const hasAttentionChecks =
-    failingChecks.length > 0 || warningChecks.length > 0;
-  const showPassedList =
-    !hasAttentionChecks || showPassedChecks || allChecksExpanded;
+  let visibleChecks = allChecks;
+  if (activeTab === 'attention') visibleChecks = attentionChecks;
+  else if (activeTab === 'passed') visibleChecks = passedChecks;
+
+  const tabs: Array<{ id: CheckFilterTab; label: string }> = [
+    { id: 'attention', label: `Needs attention (${attentionChecks.length})` },
+    { id: 'passed', label: `Passed (${passedChecks.length})` },
+    { id: 'all', label: `All (${totalCount})` },
+  ];
+
+  let checksContent: React.ReactNode;
+  if (totalCount === 0) {
+    checksContent = (
+      <div className="p-6 text-[14px] text-on-surface-muted">
+        No check records were persisted for this scan.
+      </div>
+    );
+  } else if (visibleChecks.length === 0) {
+    checksContent = (
+      <div className="p-6 text-[14px] text-on-surface-muted">
+        No checks in this category.
+      </div>
+    );
+  } else {
+    checksContent = visibleChecks.map((check) => (
+      <CheckRow
+        key={check.checkType}
+        check={check}
+        expanded={expandedChecks.has(check.checkType)}
+        onToggle={() => onToggleCheck(check.checkType)}
+      />
+    ));
+  }
 
   return (
     <section aria-labelledby="checks-heading" className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <h2
           id="checks-heading"
           className="text-[18px] font-semibold leading-[26px] text-on-surface"
         >
-          Checks ({totalCount})
+          Diagnostic checks ({totalCount})
         </h2>
+
         {totalCount > 0 && (
-          <button
-            type="button"
-            onClick={onToggleAll}
-            className="cursor-pointer text-[13px] font-semibold text-primary hover:text-primary-hover print:hidden"
+          <div
+            role="tablist"
+            aria-label="Filter checks"
+            className="inline-flex self-start rounded-full border border-outline-subtle bg-surface-muted p-1 sm:self-auto print:hidden"
           >
-            {allChecksExpanded ? 'Collapse all' : 'Expand all'}
-          </button>
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tab.id}
+                onClick={() => onSelectTab(tab.id)}
+                className={`cursor-pointer rounded-full px-3.5 py-1 text-[11px] font-semibold transition-colors ${
+                  activeTab === tab.id
+                    ? 'bg-surface text-on-surface shadow-sm'
+                    : 'text-on-surface-muted hover:text-on-surface'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         )}
       </div>
 
-      <div className="divide-y divide-outline-subtle overflow-hidden rounded-2xl border border-outline-subtle bg-surface">
-        {totalCount === 0 ? (
-          <div className="p-6 text-[14px] text-on-surface-muted">
-            No check records were persisted for this scan.
-          </div>
-        ) : (
-          <>
-            {failingChecks.length > 0 && (
-              <>
-                <div className="bg-surface-subtle px-6 py-2.5">
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted">
-                    Needs attention ({failingChecks.length})
-                  </span>
-                </div>
-                {failingChecks.map((check) => (
-                  <CheckRow
-                    key={check.checkType}
-                    check={check}
-                    expanded={expandedChecks.has(check.checkType)}
-                    onToggle={() => onToggleCheck(check.checkType)}
-                  />
-                ))}
-              </>
-            )}
-
-            {warningChecks.length > 0 && (
-              <>
-                <div className="bg-surface-subtle px-6 py-2.5">
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted">
-                    Warnings &amp; advisories ({warningChecks.length})
-                  </span>
-                </div>
-                {warningChecks.map((check) => (
-                  <CheckRow
-                    key={check.checkType}
-                    check={check}
-                    expanded={expandedChecks.has(check.checkType)}
-                    onToggle={() => onToggleCheck(check.checkType)}
-                  />
-                ))}
-              </>
-            )}
-
-            {passingChecks.length > 0 && (
-              <>
-                {hasAttentionChecks ? (
-                  <button
-                    type="button"
-                    aria-expanded={showPassedChecks}
-                    onClick={onTogglePassed}
-                    className="flex w-full cursor-pointer items-center justify-between bg-surface-subtle px-6 py-2.5 text-left transition-colors hover:bg-surface-muted print:hidden"
-                  >
-                    <span className="text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted">
-                      Passed ({passingChecks.length})
-                    </span>
-                    <AccordionChevron open={showPassedChecks} />
-                  </button>
-                ) : (
-                  <div className="bg-surface-subtle px-6 py-2.5">
-                    <span className="text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted">
-                      Passed ({passingChecks.length})
-                    </span>
-                  </div>
-                )}
-                <div
-                  className={
-                    showPassedList
-                      ? 'divide-y divide-outline-subtle'
-                      : 'hidden divide-y divide-outline-subtle print:block'
-                  }
-                >
-                  {passingChecks.map((check) => (
-                    <CheckRow
-                      key={check.checkType}
-                      check={check}
-                      expanded={expandedChecks.has(check.checkType)}
-                      onToggle={() => onToggleCheck(check.checkType)}
-                    />
-                  ))}
-                </div>
-              </>
-            )}
-
-            {extraProtectionChecks.length > 0 && (
-              <>
-                <div className="bg-surface-subtle px-6 py-2.5">
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.3px] text-on-surface-muted">
-                    Extra protection ({extraProtectionChecks.length})
-                  </span>
-                </div>
-                {extraProtectionChecks.map((check) => (
-                  <CheckRow
-                    key={check.checkType}
-                    check={check}
-                    expanded={expandedChecks.has(check.checkType)}
-                    onToggle={() => onToggleCheck(check.checkType)}
-                  />
-                ))}
-              </>
-            )}
-          </>
-        )}
+      <div className="divide-y divide-outline-subtle overflow-hidden rounded-xl border border-outline-subtle bg-surface">
+        {checksContent}
       </div>
     </section>
   );
 }
 
-function BottomContextCard({
+function formatIpSummary(basics: DomainBasicsSummary): string {
+  const parts: string[] = [];
+  if (basics.ipv4.length > 0) parts.push(`${basics.ipv4.length} IPv4`);
+  if (basics.ipv6.length > 0) parts.push(`${basics.ipv6.length} IPv6`);
+  return parts.length > 0 ? parts.join(' + ') : 'None';
+}
+
+function formatIpDetails(basics: DomainBasicsSummary): string {
+  const parts: string[] = [];
+  if (basics.ipv4.length > 0) parts.push(`A: ${basics.ipv4.join(', ')}`);
+  if (basics.ipv6.length > 0) parts.push(`AAAA: ${basics.ipv6.join(', ')}`);
+  return parts.length > 0 ? parts.join(' • ') : 'No A/AAAA records';
+}
+
+function formatNameserverBadge(nameservers: string[]): string {
+  const nsCount = nameservers.length;
+  const dnsNote = describeDnsProvider(nameservers);
+  if (!dnsNote) {
+    return `${nsCount} nameservers`;
+  }
+  const provider = dnsNote
+    .replace('DNS appears to be managed by ', '')
+    .replace('Nameservers are hosted at ', '');
+  return `${nsCount} (${provider})`;
+}
+
+function DomainBasicsPanel({
+  basics,
+}: Readonly<{ basics: DomainBasicsSummary }>) {
+  const [showDetails, setShowDetails] = useState(false);
+
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={showDetails}
+        onClick={() => setShowDetails((prev) => !prev)}
+        className="grid w-full cursor-pointer grid-cols-1 gap-4 px-6 py-4 text-left transition-colors hover:bg-surface-subtle md:grid-cols-2"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Globe className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="text-[13px] font-semibold text-on-surface">
+              Web address
+            </span>
+          </div>
+          <span className="whitespace-nowrap rounded-full bg-surface-muted px-2.5 py-0.5 font-mono text-[12px] text-on-surface-subtle">
+            {formatIpSummary(basics)}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Server className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="text-[13px] font-semibold text-on-surface">
+              Nameservers
+            </span>
+          </div>
+          <span className="truncate whitespace-nowrap rounded-full bg-surface-muted px-2.5 py-0.5 font-mono text-[12px] text-on-surface-subtle">
+            {formatNameserverBadge(basics.nameservers)}
+          </span>
+        </div>
+      </button>
+
+      <div
+        className={
+          showDetails
+            ? 'grid grid-cols-1 gap-3 border-t border-outline-subtle bg-surface-subtle px-6 py-3 font-mono text-[12px] text-on-surface-muted md:grid-cols-2'
+            : 'hidden grid-cols-1 gap-3 border-t border-outline-subtle bg-surface-subtle px-6 py-3 font-mono text-[12px] text-on-surface-muted md:grid-cols-2 print:grid'
+        }
+      >
+        <div>{formatIpDetails(basics)}</div>
+        <div className="break-all">
+          {basics.nameservers.length > 0
+            ? basics.nameservers.join(', ')
+            : 'No nameservers'}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function buildContextLabel(
+  optionalCount: number,
+  showSpoof: boolean,
+  scanNotesCount: number,
+): string {
+  const parts: string[] = [];
+  if (optionalCount > 0) {
+    parts.push(`Optional improvements (${optionalCount})`);
+  }
+  if (showSpoof) {
+    parts.push('scammer preview');
+  } else if (scanNotesCount > 0) {
+    parts.push(`scan notes (${scanNotesCount})`);
+  }
+  return parts.join(' & ');
+}
+
+function OptionalContextPanel({
   optionalExtraRecommendations,
-  showOptionalFixes,
-  onToggleOptionalFixes,
-  showAdditionalContext,
-  onToggleAdditionalContext,
+  spoofExample,
+  limitations,
+  dkimUnassessed,
+  showContextSection,
+  scanNotesCount,
+}: Readonly<{
+  optionalExtraRecommendations: ReportFixItem[];
+  spoofExample: ReturnType<typeof getSpoofRiskExample>;
+  limitations: string[];
+  dkimUnassessed: boolean;
+  showContextSection: boolean;
+  scanNotesCount: number;
+}>) {
+  const [open, setOpen] = useState(false);
+  const showSpoof = showContextSection && Boolean(spoofExample);
+  const showNotes = showContextSection && scanNotesCount > 0;
+  const label = buildContextLabel(
+    optionalExtraRecommendations.length,
+    showSpoof,
+    showContextSection ? scanNotesCount : 0,
+  );
+
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex w-full cursor-pointer items-center justify-between gap-4 px-6 py-3.5 text-left transition-colors hover:bg-surface-subtle"
+      >
+        <span className="text-[13px] font-semibold text-on-surface">
+          {label}
+        </span>
+        <AccordionChevron open={open} />
+      </button>
+
+      <div
+        className={
+          open
+            ? 'flex flex-col gap-4 border-t border-outline-subtle bg-surface-subtle px-6 pb-5 pt-3'
+            : 'hidden flex-col gap-4 border-t border-outline-subtle bg-surface-subtle px-6 pb-5 pt-3 print:flex'
+        }
+      >
+        {optionalExtraRecommendations.length > 0 && (
+          <ul className="space-y-2 text-[13px] text-on-surface-subtle">
+            {optionalExtraRecommendations.map((rec) => (
+              <li
+                key={`${rec.affectedCheck}-${rec.title}`}
+                className="flex items-start justify-between gap-3"
+              >
+                <span>
+                  <strong className="font-mono text-[12px] text-primary">
+                    {rec.affectedCheck}
+                  </strong>{' '}
+                  <strong className="text-on-surface">{rec.title}:</strong>{' '}
+                  {rec.suggestedAction}
+                </span>
+                <CopyTextButton
+                  text={rec.suggestedAction}
+                  label={`Copy ${rec.title}`}
+                  compact
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {spoofExample && showContextSection && (
+          <div className="flex flex-col gap-1.5 rounded-lg bg-warn-container p-3.5">
+            <div className="flex items-center gap-1.5 text-on-warn-container">
+              <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="text-[11px] font-semibold uppercase tracking-[0.3px]">
+                What a scammer could send right now
+              </span>
+            </div>
+            <p className="text-[13px] text-on-warn-container/90">
+              {spoofExample.reason}
+            </p>
+            <p className="font-mono text-[12px] text-on-surface">
+              From: {spoofExample.fromAddress} — Subject: {spoofExample.subject}
+            </p>
+          </div>
+        )}
+
+        {showNotes && (
+          <ul className="list-disc space-y-1 pl-5 text-[12px] text-on-surface-muted">
+            {dkimUnassessed && limitations.length === 0 && (
+              <li>
+                {DKIM_UNASSESSED_MESSAGE} {DKIM_UNASSESSED_DETAIL}
+              </li>
+            )}
+            {limitations.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DomainBasicsAndContextStrip({
+  basics,
+  optionalExtraRecommendations,
   spoofExample,
   limitations,
   dkimUnassessed,
   showContextSection,
 }: Readonly<{
+  basics?: DomainBasicsSummary;
   optionalExtraRecommendations: ReportFixItem[];
-  showOptionalFixes: boolean;
-  onToggleOptionalFixes: () => void;
-  showAdditionalContext: boolean;
-  onToggleAdditionalContext: () => void;
   spoofExample: ReturnType<typeof getSpoofRiskExample>;
   limitations: string[];
   dkimUnassessed: boolean;
@@ -984,119 +939,27 @@ function BottomContextCard({
 }>) {
   const scanNotesCount =
     limitations.length + (dkimUnassessed && limitations.length === 0 ? 1 : 0);
-  const showAdditionalRow =
-    showContextSection && (Boolean(spoofExample) || scanNotesCount > 0);
-  if (optionalExtraRecommendations.length === 0 && !showAdditionalRow) {
-    return null;
-  }
+  const hasContext =
+    optionalExtraRecommendations.length > 0 ||
+    (showContextSection && (Boolean(spoofExample) || scanNotesCount > 0));
+
+  if (!basics && !hasContext) return null;
 
   return (
     <section
-      aria-label="Optional improvements and additional context"
-      className="divide-y divide-outline-subtle overflow-hidden rounded-2xl border border-outline-subtle bg-surface"
+      aria-label="Domain basics and context"
+      className="divide-y divide-outline-subtle overflow-hidden rounded-xl border border-outline-subtle bg-surface"
     >
-      {optionalExtraRecommendations.length > 0 && (
-        <div>
-          <button
-            type="button"
-            aria-expanded={showOptionalFixes}
-            onClick={onToggleOptionalFixes}
-            className="flex w-full cursor-pointer items-center justify-between gap-4 px-6 py-4 text-left transition-colors hover:bg-surface-subtle"
-          >
-            <span className="text-[15px] font-semibold text-on-surface">
-              Optional improvements ({optionalExtraRecommendations.length})
-            </span>
-            <AccordionChevron open={showOptionalFixes} />
-          </button>
-          <div
-            className={
-              showOptionalFixes
-                ? 'border-t border-outline-subtle bg-surface-subtle px-6 pb-5 pt-3'
-                : 'hidden border-t border-outline-subtle bg-surface-subtle px-6 pb-5 pt-3 print:block'
-            }
-          >
-            <ul className="space-y-3 text-[13px] text-on-surface-subtle">
-              {optionalExtraRecommendations.map((rec) => (
-                <li
-                  key={`${rec.affectedCheck}-${rec.title}`}
-                  className="flex flex-col gap-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-on-surface">
-                      <span className="mr-2 font-mono text-[12px] text-primary">
-                        {rec.affectedCheck}
-                      </span>
-                      {rec.title}
-                    </span>
-                    <CopyTextButton
-                      text={rec.suggestedAction}
-                      label={`Copy ${rec.title}`}
-                      compact
-                    />
-                  </div>
-                  <p>{rec.suggestedAction}</p>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
-
-      {showAdditionalRow && (
-        <div>
-          <button
-            type="button"
-            aria-expanded={showAdditionalContext}
-            onClick={onToggleAdditionalContext}
-            className="flex w-full cursor-pointer items-center justify-between gap-4 px-6 py-4 text-left transition-colors hover:bg-surface-subtle"
-          >
-            <span className="text-[15px] font-semibold text-on-surface">
-              Additional context
-            </span>
-            <AccordionChevron open={showAdditionalContext} />
-          </button>
-          <div
-            className={
-              showAdditionalContext
-                ? 'flex flex-col gap-4 border-t border-outline-subtle bg-surface-subtle px-6 pb-6 pt-4'
-                : 'hidden flex-col gap-4 border-t border-outline-subtle bg-surface-subtle px-6 pb-6 pt-4 print:flex'
-            }
-          >
-            {spoofExample && (
-              <div className="flex flex-col gap-2 rounded-xl bg-warn-container p-4">
-                <div className="flex items-center gap-2 text-on-warn-container">
-                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span className="text-[13px] font-semibold">
-                    What a scammer could send right now
-                  </span>
-                </div>
-                <p className="text-[13px] text-on-warn-container/90">
-                  {spoofExample.reason}
-                </p>
-                <div className="flex flex-col gap-1 rounded-lg bg-surface p-3 font-mono text-[12px] text-on-surface">
-                  <span>From: {spoofExample.fromAddress}</span>
-                  <span>Subject: {spoofExample.subject}</span>
-                  <span className="mt-1 font-sans text-[13px] text-on-surface-subtle">
-                    &ldquo;{spoofExample.body}&rdquo;
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {scanNotesCount > 0 && (
-              <ul className="list-disc space-y-1 pl-5 text-[13px] text-on-surface-muted">
-                {dkimUnassessed && limitations.length === 0 && (
-                  <li>
-                    {DKIM_UNASSESSED_MESSAGE} {DKIM_UNASSESSED_DETAIL}
-                  </li>
-                )}
-                {limitations.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
+      {basics && <DomainBasicsPanel basics={basics} />}
+      {hasContext && (
+        <OptionalContextPanel
+          optionalExtraRecommendations={optionalExtraRecommendations}
+          spoofExample={spoofExample}
+          limitations={limitations}
+          dkimUnassessed={dkimUnassessed}
+          showContextSection={showContextSection}
+          scanNotesCount={scanNotesCount}
+        />
       )}
     </section>
   );
@@ -1128,12 +991,6 @@ function deriveReportState(report: PublicScanReportResponse) {
       ? DKIM_UNASSESSED_MESSAGE
       : item,
   );
-  const mainChecks = report.checks.filter(
-    (check) => !EXTRA_PROTECTION_CHECK_TYPES.has(check.checkType),
-  );
-  const extraProtectionChecks = report.checks.filter((check) =>
-    EXTRA_PROTECTION_CHECK_TYPES.has(check.checkType),
-  );
   const mxCheck = report.checks.find((check) => check.checkType === 'MX');
   const isIntentionalNoEmailDomain =
     mxCheck?.evidenceSummary?.intentionalNoEmailDomain === true;
@@ -1145,14 +1002,16 @@ function deriveReportState(report: PublicScanReportResponse) {
       check.checkType === 'DKIM' &&
       (check.status === 'SKIPPED' || check.status === 'NOT_ASSESSED'),
   );
+  const attentionChecks = report.checks.filter((c) => c.status !== 'PASS');
+  const passedChecks = report.checks.filter((c) => c.status === 'PASS');
 
   return {
     mainRecommendations,
     optionalExtraRecommendations,
     limitations,
     scannedAt: report.completedAt ?? report.requestedAt,
-    mainChecks,
-    extraProtectionChecks,
+    attentionChecks,
+    passedChecks,
     isIntentionalNoEmailDomain,
     isNxdomain,
     deliveryFallback: isIntentionalNoEmailDomain
@@ -1177,8 +1036,8 @@ export function ScanReportBody({
     optionalExtraRecommendations,
     limitations,
     scannedAt,
-    mainChecks,
-    extraProtectionChecks,
+    attentionChecks,
+    passedChecks,
     isIntentionalNoEmailDomain,
     isNxdomain,
     deliveryFallback,
@@ -1192,10 +1051,9 @@ export function ScanReportBody({
 
   const [copiedFixes, setCopiedFixes] = useState(false);
   const [copyFixesError, setCopyFixesError] = useState<string | null>(null);
-  const [showAllFixes, setShowAllFixes] = useState(false);
-  const [showPassedChecks, setShowPassedChecks] = useState(false);
-  const [showAdditionalContext, setShowAdditionalContext] = useState(false);
-  const [showOptionalFixes, setShowOptionalFixes] = useState(false);
+  const [activeCheckTab, setActiveCheckTab] = useState<CheckFilterTab>(() =>
+    attentionChecks.length > 0 ? 'attention' : 'all',
+  );
   const [expandedChecks, setExpandedChecks] = useState<Set<string>>(new Set());
   const [expandedFixes, setExpandedFixes] = useState<Set<string>>(() =>
     firstFixKey ? new Set([firstFixKey]) : new Set(),
@@ -1222,11 +1080,6 @@ export function ScanReportBody({
     report.summary?.domainBasics?.nameservers ?? [],
   );
 
-  const allCheckTypes = report.checks.map((c) => c.checkType);
-  const allChecksExpanded =
-    allCheckTypes.length > 0 &&
-    allCheckTypes.every((type) => expandedChecks.has(type));
-
   const toggleCheck = (checkType: string) => {
     setExpandedChecks((prev) => {
       const next = new Set(prev);
@@ -1234,10 +1087,6 @@ export function ScanReportBody({
       else next.add(checkType);
       return next;
     });
-  };
-
-  const toggleAllChecks = () => {
-    setExpandedChecks(allChecksExpanded ? new Set() : new Set(allCheckTypes));
   };
 
   const toggleFix = (key: string) => {
@@ -1249,23 +1098,22 @@ export function ScanReportBody({
     });
   };
 
-  const failingChecks = mainChecks.filter(
-    (c) => c.status === 'FAIL' || c.status === 'ERROR',
-  );
-  const warningChecks = mainChecks.filter(
-    (c) =>
-      c.status !== 'FAIL' && c.status !== 'ERROR' && c.status !== 'PASS',
-  );
-  const passingChecks = mainChecks.filter((c) => c.status === 'PASS');
+  const toggleAllFixes = () => {
+    const allKeys = mainRecommendations.map(
+      (r) => `${r.affectedCheck}-${r.title}`,
+    );
+    const allOpen = allKeys.every((k) => expandedFixes.has(k));
+    setExpandedFixes(allOpen ? new Set() : new Set(allKeys));
+  };
 
   return (
-    <div className="flex flex-col gap-10">
+    <div className="flex flex-col gap-8">
       {/* 1. Top Meta Strip */}
       <section
         aria-label="Report metadata"
         className="flex flex-col justify-between gap-4 md:flex-row md:items-center"
       >
-        <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="min-w-0 break-all font-mono text-[24px] font-semibold leading-[32px] tracking-[-0.15px] text-on-surface">
               {report.domain}
@@ -1274,7 +1122,6 @@ export function ScanReportBody({
           </div>
           <p className="text-[13px] tabular-nums text-on-surface-muted">
             Scanned {new Date(scannedAt).toLocaleString('en-GB')}
-            {report.rulesVersion ? ` • Rules ${report.rulesVersion}` : ''}
             {report.expiresAt
               ? ` • Expires ${new Date(report.expiresAt).toLocaleDateString('en-GB')}`
               : ''}
@@ -1338,7 +1185,7 @@ export function ScanReportBody({
       {report.status !== 'FAILED' ? (
         <section
           aria-label="Overall score and verdict"
-          className="flex flex-col gap-6 rounded-2xl border border-outline-subtle bg-surface p-6 shadow-sm md:flex-row md:items-center md:gap-8 md:p-7"
+          className="flex flex-col gap-6 rounded-xl border border-outline-subtle bg-surface p-6 shadow-sm md:flex-row md:items-center md:gap-8 md:p-7"
         >
           <div className="flex shrink-0 items-center gap-5">
             <div
@@ -1389,7 +1236,7 @@ export function ScanReportBody({
       ) : (
         <div
           role="alert"
-          className="flex items-start gap-3 rounded-2xl border border-error/30 bg-error-container p-5 text-on-error-container"
+          className="flex items-start gap-3 rounded-xl border border-error/30 bg-error-container p-5 text-on-error-container"
         >
           <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
           <div>
@@ -1403,47 +1250,33 @@ export function ScanReportBody({
         </div>
       )}
 
-      {/* 3. Top Fixes */}
-      <TopFixesSection
+      {/* 3. Recommended Fixes */}
+      <RecommendedFixesSection
         recommendations={mainRecommendations}
         domain={report.domain}
         checks={report.checks}
         dnsHostGuide={dnsHostGuide}
-        showAllFixes={showAllFixes}
-        onToggleShowAll={() => setShowAllFixes((prev) => !prev)}
         expandedFixes={expandedFixes}
         onToggleFix={toggleFix}
+        onExpandAll={toggleAllFixes}
       />
 
-      {/* 4. Checks Grouped by Outcome */}
-      <ChecksGroupedSection
+      {/* 4. Diagnostic Checks (Filterable Tabs) */}
+      <DiagnosticChecksSection
         totalCount={report.checks.length}
-        failingChecks={failingChecks}
-        warningChecks={warningChecks}
-        passingChecks={passingChecks}
-        extraProtectionChecks={extraProtectionChecks}
-        allChecksExpanded={allChecksExpanded}
-        showPassedChecks={showPassedChecks}
+        attentionChecks={attentionChecks}
+        passedChecks={passedChecks}
+        allChecks={report.checks}
+        activeTab={activeCheckTab}
+        onSelectTab={setActiveCheckTab}
         expandedChecks={expandedChecks}
-        onToggleAll={toggleAllChecks}
-        onTogglePassed={() => setShowPassedChecks((prev) => !prev)}
         onToggleCheck={toggleCheck}
       />
 
-      {/* 5. Domain Basics */}
-      {report.status !== 'FAILED' && report.summary?.domainBasics && (
-        <DomainBasicsSection basics={report.summary.domainBasics} />
-      )}
-
-      {/* 6. Bottom Collapsible Context Card */}
-      <BottomContextCard
+      {/* 5. Domain Basics & Additional Context Strip */}
+      <DomainBasicsAndContextStrip
+        basics={report.status !== 'FAILED' ? report.summary?.domainBasics : undefined}
         optionalExtraRecommendations={optionalExtraRecommendations}
-        showOptionalFixes={showOptionalFixes}
-        onToggleOptionalFixes={() => setShowOptionalFixes((prev) => !prev)}
-        showAdditionalContext={showAdditionalContext}
-        onToggleAdditionalContext={() =>
-          setShowAdditionalContext((prev) => !prev)
-        }
         spoofExample={spoofExample}
         limitations={limitations}
         dkimUnassessed={dkimUnassessed}

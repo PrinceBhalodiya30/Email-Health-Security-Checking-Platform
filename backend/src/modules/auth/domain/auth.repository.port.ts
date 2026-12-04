@@ -85,7 +85,13 @@ export interface AuthRepositoryPort {
   ): Promise<ActiveSessionRecord | 'REUSE_DETECTED' | null>;
   findActiveSessionByAccessTokenHash(
     accessTokenHash: string,
+    minIssuedAt?: Date,
   ): Promise<ActiveSessionRecord | null>;
   revokeSessionById(sessionId: string, actorUserId: string): Promise<void>;
   recordAuditEvent(input: AuthAuditInput): Promise<void>;
+  findLatestActiveMagicLinkIdByEmail?(
+    email: string,
+    purpose: MagicLinkPurpose,
+  ): Promise<string | null>;
+  invalidateMagicLinkTokenById?(tokenId: string): Promise<void>;
 }

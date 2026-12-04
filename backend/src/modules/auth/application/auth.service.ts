@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { resolveIpHashSecret } from '../../../config/env.validation';
 import {
   EMAIL_PROVIDER,
   EmailProvider,
@@ -98,10 +99,7 @@ export class AuthService {
       );
     }
 
-    const ipSecret = this.configService.get<string>(
-      'IP_HASH_SECRET',
-      'dev-ip-hash-secret-change-in-production',
-    );
+    const ipSecret = resolveIpHashSecret(this.configService);
     const ipHash = hashIp(input.clientIp, ipSecret);
     const emailHash = sha256Hex(normalised.email);
 
@@ -207,45 +205,141 @@ export class AuthService {
   async verifyMagicLink(
     input: VerifyMagicLinkInput,
   ): Promise<AuthSessionResult> {
-    const ipSecret = this.configService.get<string>(
-      'IP_HASH_SECRET',
-      'dev-ip-hash-secret-change-in-production',
-    );
+    const ipSecret = resolveIpHashSecret(this.configService);
     const ipHash = hashIp(input.clientIp, ipSecret);
 
-    let tokenHash: string | undefined;
-    let normalisedEmail: string | undefined;
-    let otpHash: string | undefined;
+    const ipLimit = this.configService.get<number>(
+      'AUTH_VERIFY_RATE_LIMIT_PER_IP',
+      30,
+    );
+    const ipRate = await this.rateLimitService.consume(
+      `ratelimit:auth:verify:ip:${ipHash}`,
+      ipLimit,
+      900,
+    );
+    if (!ipRate.allowed) {
+      throw new AuthRateLimitError(
+        'Too many verification attempts. Please try again later.',
+        ipRate.retryAfterSeconds,
+      );
+    }
 
     if (input.token) {
       if (!isValidOpaqueTokenFormat(input.token)) {
         throw new InvalidMagicLinkError();
       }
-      tokenHash = sha256Hex(input.token);
-    } else if (input.email && input.otp) {
-      if (!/^\d{6}$/.test(input.otp.trim())) {
-        throw new InvalidMagicLinkError();
-      }
-      normalisedEmail = this.emailNormalisation.normalise(input.email).email;
-      otpHash = sha256Hex(input.otp.trim());
-    } else {
+      const credentials = this.generateSessionCredentials();
+      const session =
+        await this.authRepository.consumeMagicLinkAndCreateSession({
+          tokenHash: sha256Hex(input.token),
+          purpose: 'LOGIN',
+          accessTokenHash: sha256Hex(credentials.accessToken),
+          refreshTokenHash: sha256Hex(credentials.refreshToken),
+          sessionExpiresAt: credentials.expiresAt,
+          userAgent: input.userAgent,
+          ipHash,
+        });
+      return { session, credentials };
+    }
+
+    if (input.email && input.otp) {
+      return this.verifyOtpChallenge(
+        input.email,
+        input.otp,
+        ipHash,
+        input.userAgent,
+      );
+    }
+
+    throw new InvalidMagicLinkError();
+  }
+
+  private async verifyOtpChallenge(
+    rawEmail: string,
+    rawOtp: string,
+    ipHash: string,
+    userAgent: string | null,
+  ): Promise<AuthSessionResult> {
+    let normalisedEmail: string;
+    try {
+      normalisedEmail = this.emailNormalisation.normalise(rawEmail).email;
+    } catch {
+      throw new InvalidMagicLinkError();
+    }
+
+    const emailLimit = this.configService.get<number>(
+      'AUTH_VERIFY_RATE_LIMIT_PER_EMAIL',
+      10,
+    );
+    const emailHash = sha256Hex(normalisedEmail);
+    const emailRate = await this.rateLimitService.consume(
+      `ratelimit:auth:verify:email:${emailHash}`,
+      emailLimit,
+      900,
+    );
+    if (!emailRate.allowed) {
+      throw new AuthRateLimitError(
+        'Too many verification attempts. Please try again later.',
+        emailRate.retryAfterSeconds,
+      );
+    }
+
+    const trimmedOtp = rawOtp.trim();
+    if (!/^\d{6}$/.test(trimmedOtp)) {
+      await this.recordOtpVerificationFailure(normalisedEmail);
       throw new InvalidMagicLinkError();
     }
 
     const credentials = this.generateSessionCredentials();
-    const session = await this.authRepository.consumeMagicLinkAndCreateSession({
-      tokenHash,
-      email: normalisedEmail,
-      otpHash,
-      purpose: 'LOGIN',
-      accessTokenHash: sha256Hex(credentials.accessToken),
-      refreshTokenHash: sha256Hex(credentials.refreshToken),
-      sessionExpiresAt: credentials.expiresAt,
-      userAgent: input.userAgent,
-      ipHash,
-    });
+    try {
+      const session =
+        await this.authRepository.consumeMagicLinkAndCreateSession({
+          email: normalisedEmail,
+          otpHash: sha256Hex(trimmedOtp),
+          purpose: 'LOGIN',
+          accessTokenHash: sha256Hex(credentials.accessToken),
+          refreshTokenHash: sha256Hex(credentials.refreshToken),
+          sessionExpiresAt: credentials.expiresAt,
+          userAgent,
+          ipHash,
+        });
+      return { session, credentials };
+    } catch (error) {
+      if (error instanceof InvalidMagicLinkError) {
+        await this.recordOtpVerificationFailure(normalisedEmail);
+      }
+      throw error;
+    }
+  }
 
-    return { session, credentials };
+  private async recordOtpVerificationFailure(
+    normalisedEmail: string,
+  ): Promise<void> {
+    const activeTokenId =
+      await this.authRepository.findLatestActiveMagicLinkIdByEmail?.(
+        normalisedEmail,
+        'LOGIN',
+      );
+    if (!activeTokenId) {
+      return;
+    }
+
+    const maxFailedAttempts = this.configService.get<number>(
+      'AUTH_VERIFY_MAX_FAILED_ATTEMPTS_PER_CODE',
+      5,
+    );
+    const ttlMinutes = this.configService.get<number>(
+      'AUTH_MAGIC_LINK_TTL_MINUTES',
+      15,
+    );
+    const failResult = await this.rateLimitService.consume(
+      `ratelimit:auth:verify:fail:${activeTokenId}`,
+      maxFailedAttempts,
+      ttlMinutes * 60,
+    );
+    if (failResult.current >= maxFailedAttempts || !failResult.allowed) {
+      await this.authRepository.invalidateMagicLinkTokenById?.(activeTokenId);
+    }
   }
 
   buildGoogleOAuthAuthorizeUrl(): { url: string; state: string } {
@@ -351,10 +445,7 @@ export class AuthService {
     }
 
     const normalised = this.emailNormalisation.normalise(profile.email);
-    const ipSecret = this.configService.get<string>(
-      'IP_HASH_SECRET',
-      'dev-ip-hash-secret-change-in-production',
-    );
+    const ipSecret = resolveIpHashSecret(this.configService);
     const ipHash = hashIp(input.clientIp, ipSecret);
     const credentials = this.generateSessionCredentials();
 
@@ -409,8 +500,14 @@ export class AuthService {
     if (!rawAccessToken || !isValidOpaqueTokenFormat(rawAccessToken)) {
       return null;
     }
+    const accessTtlMinutes = this.configService.get<number>(
+      'AUTH_ACCESS_TOKEN_TTL_MINUTES',
+      15,
+    );
+    const minIssuedAt = new Date(Date.now() - accessTtlMinutes * 60 * 1000);
     return this.authRepository.findActiveSessionByAccessTokenHash(
       sha256Hex(rawAccessToken),
+      minIssuedAt,
     );
   }
 

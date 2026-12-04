@@ -4,6 +4,7 @@ import {
   Get,
   Optional,
   Param,
+  ParseUUIDPipe,
   Patch,
   Query,
   UseGuards,
@@ -53,7 +54,7 @@ export class AdminController {
   @Patch('users/:userId/role')
   @ApiOperation({ summary: 'Update a user platform role (ADMIN only)' })
   updateUserRole(
-    @Param('userId') userId: string,
+    @Param('userId', new ParseUUIDPipe()) userId: string,
     @Body() dto: AdminUpdateUserRoleDto,
     @CurrentUser() ctx: AuthenticatedContext,
   ) {
@@ -74,7 +75,9 @@ export class AdminController {
   @ApiOperation({
     summary: 'Get organisation members, invites, and domains (ADMIN only)',
   })
-  getOrganisationDetail(@Param('organisationId') organisationId: string) {
+  getOrganisationDetail(
+    @Param('organisationId', new ParseUUIDPipe()) organisationId: string,
+  ) {
     return this.adminService.getOrganisationDetail(organisationId);
   }
 

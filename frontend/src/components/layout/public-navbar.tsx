@@ -44,6 +44,12 @@ export function PublicNavbar() {
           >
             Checks Covered
           </Link>
+          <Link
+            href="/#faq"
+            className="inline-flex min-h-[44px] items-center rounded-lg px-2 transition-all active:scale-[0.98] active:bg-surface-muted hover:text-on-surface"
+          >
+            FAQ
+          </Link>
         </nav>
 
         <div className="flex items-center gap-2.5">
@@ -99,6 +105,13 @@ export function PublicNavbar() {
             className="flex min-h-[44px] items-center rounded-lg px-3 py-2 text-on-surface-subtle hover:bg-surface-subtle"
           >
             Checks Covered
+          </Link>
+          <Link
+            href="/#faq"
+            onClick={() => setMobileOpen(false)}
+            className="flex min-h-[44px] items-center rounded-lg px-3 py-2 text-on-surface-subtle hover:bg-surface-subtle"
+          >
+            FAQ
           </Link>
           {user ? (
             <Link

@@ -13,7 +13,7 @@ import {
   GoogleOAuthLoginInput,
   RotateRefreshInput,
 } from '../domain/auth.repository.port';
-import { PlatformRole } from '../domain/auth.types';
+import { MagicLinkPurpose, PlatformRole } from '../domain/auth.types';
 
 function mapUserRow(row: {
   id: string;
@@ -330,6 +330,7 @@ export class PrismaAuthRepository implements AuthRepositoryPort {
 
   async findActiveSessionByAccessTokenHash(
     accessTokenHash: string,
+    minIssuedAt?: Date,
   ): Promise<ActiveSessionRecord | null> {
     const now = new Date();
     const row = await this.prisma.sessions.findFirst({
@@ -338,6 +339,14 @@ export class PrismaAuthRepository implements AuthRepositoryPort {
         revoked_at: null,
         expires_at: { gt: now },
         users: { deleted_at: null },
+        ...(minIssuedAt
+          ? {
+              OR: [
+                { last_seen_at: { gt: minIssuedAt } },
+                { last_seen_at: null, created_at: { gt: minIssuedAt } },
+              ],
+            }
+          : {}),
       },
       include: { users: true },
     });
@@ -388,6 +397,30 @@ export class PrismaAuthRepository implements AuthRepositoryPort {
           Prisma.InputJsonValue | undefined,
         after: (input.after ?? undefined) as Prisma.InputJsonValue | undefined,
       },
+    });
+  }
+
+  async findLatestActiveMagicLinkIdByEmail(
+    email: string,
+    purpose: MagicLinkPurpose,
+  ): Promise<string | null> {
+    const row = await this.prisma.magic_link_tokens.findFirst({
+      where: {
+        email,
+        purpose,
+        used_at: null,
+        expires_at: { gt: new Date() },
+      },
+      orderBy: { created_at: 'desc' },
+      select: { id: true },
+    });
+    return row?.id ?? null;
+  }
+
+  async invalidateMagicLinkTokenById(tokenId: string): Promise<void> {
+    await this.prisma.magic_link_tokens.updateMany({
+      where: { id: tokenId, used_at: null },
+      data: { used_at: new Date() },
     });
   }
 }
