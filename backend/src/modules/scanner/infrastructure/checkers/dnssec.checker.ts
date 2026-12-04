@@ -20,6 +20,11 @@ export class DnssecChecker implements DomainChecker {
     const res = await this.dnssecProvider.checkDnssec(context.domain);
 
     if (res.status === 'UNCONFIGURED' || res.status === 'INDETERMINATE') {
+      const indeterminate =
+        res.status === 'INDETERMINATE'
+          ? "We couldn't check DNSSEC for this domain right now."
+          : (res.reason ??
+            'DNSSEC validation status could not be determined by the configured resolver.');
       return {
         checkType: this.checkType,
         category: 'SECURITY',
@@ -31,9 +36,7 @@ export class DnssecChecker implements DomainChecker {
         evidence: { status: res.status, adFlag: res.adFlag },
         source: res.source,
         observedAt: res.observedAt,
-        explanation:
-          res.reason ??
-          'DNSSEC validation status could not be determined by the configured resolver.',
+        explanation: indeterminate,
         recommendationCode: null,
         errorReason: res.reason,
         checkerVersion: DOMAIN_CHECKER_VERSION,
@@ -71,8 +74,7 @@ export class DnssecChecker implements DomainChecker {
         evidence: { status: res.status, adFlag: res.adFlag },
         source: res.source,
         observedAt: res.observedAt,
-        explanation:
-          'DNSSEC validation failed (bogus signatures or broken DS chain).',
+        explanation: 'DNSSEC is signed but broken.',
         recommendationCode: 'FIX_DNSSEC_CHAIN',
         errorReason: null,
         checkerVersion: DOMAIN_CHECKER_VERSION,

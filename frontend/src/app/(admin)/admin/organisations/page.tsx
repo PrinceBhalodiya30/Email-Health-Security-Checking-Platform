@@ -3,11 +3,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { Search, X } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { AdminShell } from '@/components/layout/admin-shell';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Pagination } from '@/components/ui/pagination';
 import { apiRequest } from '@/lib/api/client';
 
 interface AdminOrgItem {
@@ -72,6 +73,19 @@ function OrganisationsAndScansContent() {
   const [scanStatus, setScanStatus] = useState('ALL');
   const [scanScope, setScanScope] = useState('ALL');
   const [scanPage, setScanPage] = useState(1);
+
+  const SUB_LIST_PAGE_SIZE = 5;
+  const [memberPage, setMemberPage] = useState(1);
+  const [invitePage, setInvitePage] = useState(1);
+  const [domainPage, setDomainPage] = useState(1);
+
+  // Reset the detail sub-list pages whenever a different organisation is
+  // selected (or the panel is closed).
+  useEffect(() => {
+    setMemberPage(1);
+    setInvitePage(1);
+    setDomainPage(1);
+  }, [selectedOrgId]);
 
   const orgsQuery = useQuery({
     queryKey: ['admin-orgs', orgSearch, orgPage],
@@ -268,20 +282,32 @@ function OrganisationsAndScansContent() {
                       Members ({orgDetailQuery.data.members.length})
                     </h3>
                     <ul className="mt-2 space-y-1.5 text-[12px]">
-                      {orgDetailQuery.data.members.map((m) => (
-                        <li
-                          key={m.id}
-                          className="flex items-center justify-between gap-2 rounded bg-surface-subtle px-2.5 py-1.5"
-                        >
-                          <span className="truncate font-mono text-on-surface">
-                            {m.email}
-                          </span>
-                          <span className="shrink-0 font-semibold text-on-surface-muted">
-                            {m.role}
-                          </span>
-                        </li>
-                      ))}
+                      {orgDetailQuery.data.members
+                        .slice(
+                          (memberPage - 1) * SUB_LIST_PAGE_SIZE,
+                          memberPage * SUB_LIST_PAGE_SIZE,
+                        )
+                        .map((m) => (
+                          <li
+                            key={m.id}
+                            className="flex items-center justify-between gap-2 rounded bg-surface-subtle px-2.5 py-1.5"
+                          >
+                            <span className="truncate font-mono text-on-surface">
+                              {m.email}
+                            </span>
+                            <span className="shrink-0 font-semibold text-on-surface-muted">
+                              {m.role}
+                            </span>
+                          </li>
+                        ))}
                     </ul>
+                    <Pagination
+                      page={memberPage}
+                      limit={SUB_LIST_PAGE_SIZE}
+                      total={orgDetailQuery.data.members.length}
+                      onPageChange={setMemberPage}
+                      className="mt-2 px-0"
+                    />
                   </div>
 
                   <div>
@@ -295,21 +321,33 @@ function OrganisationsAndScansContent() {
                       </p>
                     ) : (
                       <ul className="mt-2 space-y-1.5 text-[12px]">
-                        {orgDetailQuery.data.pendingInvites.map((inv) => (
-                          <li
-                            key={inv.id}
-                            className="flex items-center justify-between gap-2 rounded bg-surface-subtle px-2.5 py-1.5"
-                          >
-                            <span className="truncate font-mono text-on-surface">
-                              {inv.email}
-                            </span>
-                            <span className="shrink-0 text-on-surface-muted">
-                              {inv.role}
-                            </span>
-                          </li>
-                        ))}
+                        {orgDetailQuery.data.pendingInvites
+                          .slice(
+                            (invitePage - 1) * SUB_LIST_PAGE_SIZE,
+                            invitePage * SUB_LIST_PAGE_SIZE,
+                          )
+                          .map((inv) => (
+                            <li
+                              key={inv.id}
+                              className="flex items-center justify-between gap-2 rounded bg-surface-subtle px-2.5 py-1.5"
+                            >
+                              <span className="truncate font-mono text-on-surface">
+                                {inv.email}
+                              </span>
+                              <span className="shrink-0 text-on-surface-muted">
+                                {inv.role}
+                              </span>
+                            </li>
+                          ))}
                       </ul>
                     )}
+                    <Pagination
+                      page={invitePage}
+                      limit={SUB_LIST_PAGE_SIZE}
+                      total={orgDetailQuery.data.pendingInvites.length}
+                      onPageChange={setInvitePage}
+                      className="mt-2 px-0"
+                    />
                   </div>
 
                   <div>
@@ -322,25 +360,37 @@ function OrganisationsAndScansContent() {
                       </p>
                     ) : (
                       <ul className="mt-2 space-y-1.5 text-[12px]">
-                        {orgDetailQuery.data.domains.map((d) => (
-                          <li
-                            key={d.id}
-                            className="flex items-center justify-between gap-2 rounded bg-surface-subtle px-2.5 py-1.5"
-                          >
-                            <span className="truncate font-mono text-on-surface">
-                              {d.name}
-                            </span>
-                            <span className="shrink-0 text-on-surface-muted">
-                              {d.currentScore !== null
-                                ? `${d.currentScore}/100 (${d.currentGrade ?? '—'})`
-                                : d.verifiedAt
-                                  ? 'Verified'
-                                  : 'Unverified'}
-                            </span>
-                          </li>
-                        ))}
+                        {orgDetailQuery.data.domains
+                          .slice(
+                            (domainPage - 1) * SUB_LIST_PAGE_SIZE,
+                            domainPage * SUB_LIST_PAGE_SIZE,
+                          )
+                          .map((d) => (
+                            <li
+                              key={d.id}
+                              className="flex items-center justify-between gap-2 rounded bg-surface-subtle px-2.5 py-1.5"
+                            >
+                              <span className="truncate font-mono text-on-surface">
+                                {d.name}
+                              </span>
+                              <span className="shrink-0 text-on-surface-muted">
+                                {d.currentScore !== null
+                                  ? `${d.currentScore}/100 (${d.currentGrade ?? '—'})`
+                                  : d.verifiedAt
+                                    ? 'Verified'
+                                    : 'Unverified'}
+                              </span>
+                            </li>
+                          ))}
                       </ul>
                     )}
+                    <Pagination
+                      page={domainPage}
+                      limit={SUB_LIST_PAGE_SIZE}
+                      total={orgDetailQuery.data.domains.length}
+                      onPageChange={setDomainPage}
+                      className="mt-2 px-0"
+                    />
                   </div>
                 </div>
               ) : null}
@@ -430,31 +480,13 @@ function OrganisationsAndScansContent() {
               </table>
             </div>
 
-            {totalOrgs > 20 && (
-              <div className="flex items-center justify-between border-t border-outline-subtle px-6 py-3 text-[13px]">
-                <span className="text-on-surface-muted">
-                  Page {orgPage} of {Math.ceil(totalOrgs / 20)}
-                </span>
-                <div className="flex gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={orgPage <= 1}
-                    onClick={() => setOrgPage((p) => Math.max(1, p - 1))}
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={orgPage * 20 >= totalOrgs}
-                    onClick={() => setOrgPage((p) => p + 1)}
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
-            )}
+            <Pagination
+              page={orgPage}
+              limit={20}
+              total={totalOrgs}
+              onPageChange={setOrgPage}
+              isLoading={orgsQuery.isFetching}
+            />
           </Card>
         </>
       )}
@@ -548,31 +580,13 @@ function OrganisationsAndScansContent() {
               </table>
             </div>
 
-            {totalScans > 20 && (
-              <div className="flex items-center justify-between border-t border-outline-subtle px-6 py-3 text-[13px]">
-                <span className="text-on-surface-muted">
-                  Page {scanPage} of {Math.ceil(totalScans / 20)}
-                </span>
-                <div className="flex gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={scanPage <= 1}
-                    onClick={() => setScanPage((p) => Math.max(1, p - 1))}
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={scanPage * 20 >= totalScans}
-                    onClick={() => setScanPage((p) => p + 1)}
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
-            )}
+            <Pagination
+              page={scanPage}
+              limit={20}
+              total={totalScans}
+              onPageChange={setScanPage}
+              isLoading={scansQuery.isFetching}
+            />
           </Card>
         </>
       )}

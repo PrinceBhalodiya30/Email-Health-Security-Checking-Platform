@@ -1,4 +1,6 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { isIP } from 'node:net';
 import {
   DNS_RESOLVER,
   DnsResolver,
@@ -12,6 +14,13 @@ import {
   isDnsNotFoundError,
 } from './checker.constants';
 
+const DEFAULT_DOH_FALLBACK_URL = 'https://cloudflare-dns.com/dns-query';
+
+interface DohAddressResponse {
+  Status?: number;
+  Answer?: Array<{ type?: number; data?: string }>;
+}
+
 @Injectable()
 export class MtaStsChecker implements DomainChecker {
   readonly checkType = 'MTA_STS' as const;
@@ -20,24 +29,34 @@ export class MtaStsChecker implements DomainChecker {
     @Inject(DNS_RESOLVER)
     private readonly dnsResolver: DnsResolver,
     private readonly httpClient: SafeHttpClientService,
+    @Optional() private readonly configService?: ConfigService,
   ) {}
 
   private async checkMxPresence(
     domain: string,
     observedAt: Date,
-  ): Promise<{ hasMx: boolean; errorResult?: CheckerResult }> {
+  ): Promise<{
+    hasMx: boolean;
+    mxHosts: string[];
+    errorResult?: CheckerResult;
+  }> {
     try {
       const mx = await this.dnsResolver.resolveMx(domain);
+      const mxHosts = mx
+        .filter((r) => Boolean(r.exchange) && r.exchange !== '.')
+        .map((r) => r.exchange.replace(/\.$/, '').toLowerCase());
       return {
         hasMx: mx.some((r) => Boolean(r.exchange) && r.exchange !== '.'),
+        mxHosts,
       };
     } catch (error) {
       if (isDnsNotFoundError(error)) {
-        return { hasMx: false };
+        return { hasMx: false, mxHosts: [] };
       }
       const reason = getDnsErrorMessage(error);
       return {
         hasMx: false,
+        mxHosts: [],
         errorResult: {
           checkType: this.checkType,
           category: 'DELIVERY',
@@ -66,8 +85,18 @@ export class MtaStsChecker implements DomainChecker {
     try {
       const rows = await this.dnsResolver.resolveTxt(txtName);
       const strings = rows.map((c) => c.join(''));
+      const validTxt = strings.find((record) => {
+        const tags = record.split(';').map((part) => part.trim());
+        const version = tags.find((tag) => /^v\s*=/i.test(tag));
+        const id = tags.find((tag) => /^id\s*=/i.test(tag));
+        const idValue = id?.slice(id.indexOf('=') + 1).trim() ?? '';
+        return (
+          /^v\s*=\s*STSv1$/i.test(version ?? '') &&
+          /^[A-Za-z0-9]{1,32}$/.test(idValue)
+        );
+      });
       return {
-        dnsTxt: strings.find((s) => /^v=STSv1/i.test(s.trim())) ?? null,
+        dnsTxt: validTxt ?? null,
       };
     } catch (error) {
       if (isDnsNotFoundError(error)) {
@@ -195,22 +224,55 @@ export class MtaStsChecker implements DomainChecker {
       };
     }
 
-    return this.fetchAndEvaluatePolicy(txtName, dnsTxt, policyUrl, observedAt);
+    return this.fetchAndEvaluatePolicy(
+      txtName,
+      dnsTxt,
+      policyUrl,
+      mxCheck.mxHosts,
+      observedAt,
+    );
   }
 
   private async fetchAndEvaluatePolicy(
     txtName: string,
     dnsTxt: string,
     policyUrl: string,
+    mxHosts: string[],
     observedAt: Date,
   ): Promise<CheckerResult> {
     try {
       const response = await this.httpClient.get(policyUrl, {
         allowHttp: false,
-        maxRedirects: 2,
+        maxRedirects: 0,
         timeoutMs: 5_000,
         maxResponseBytes: 65_536,
       });
+
+      if (response.statusCode >= 300 && response.statusCode < 400) {
+        return {
+          checkType: this.checkType,
+          category: 'DELIVERY',
+          logicalStatus: 'WARNING',
+          severity: 'MEDIUM',
+          observedValue: dnsTxt,
+          expectedCondition: 'Direct HTTPS MTA-STS policy without redirects',
+          evidence: {
+            dnsTxt,
+            policyUrl,
+            policyStatusCode: response.statusCode,
+            policyFetched: false,
+            redirect: response.headers.location ?? null,
+          },
+          source: 'mta-sts-https',
+          observedAt,
+          explanation:
+            'MTA-STS policy retrieval used an HTTP redirect; redirects make the policy invalid.',
+          recommendationCode: 'FIX_MTA_STS_POLICY_HOST',
+          errorReason: 'HTTP redirect',
+          checkerVersion: DOMAIN_CHECKER_VERSION,
+          dnsRecords: [],
+        };
+      }
 
       if (response.statusCode !== 200) {
         return this.buildPolicyResponseResult(
@@ -223,10 +285,20 @@ export class MtaStsChecker implements DomainChecker {
       }
 
       const policy = this.parsePolicy(response.body);
+      const contentType =
+        typeof response.headers['content-type'] === 'string'
+          ? response.headers['content-type']
+          : null;
+      const contentTypeWarning =
+        contentType !== null && !/^text\/plain(?:;|$)/i.test(contentType.trim())
+          ? 'Policy content type is not text/plain.'
+          : null;
       const valid =
         policy.version === 'STSv1' &&
-        (policy.mode === 'enforce' || policy.mode === 'testing') &&
-        policy.mx.length > 0 &&
+        (policy.mode === 'none' ||
+          policy.mode === 'enforce' ||
+          policy.mode === 'testing') &&
+        (policy.mode === 'none' || policy.mx.length > 0) &&
         policy.mx.every((pattern) => this.isValidMxPattern(pattern)) &&
         policy.maxAge !== null;
 
@@ -238,7 +310,13 @@ export class MtaStsChecker implements DomainChecker {
           severity: 'MEDIUM',
           observedValue: dnsTxt,
           expectedCondition: 'Valid STSv1 policy with mode, mx, and max_age',
-          evidence: { dnsTxt, policyUrl, policy, policyFetched: true },
+          evidence: {
+            dnsTxt,
+            policyUrl,
+            policy,
+            policyFetched: true,
+            contentType,
+          },
           source: 'mta-sts-https',
           observedAt,
           explanation:
@@ -259,19 +337,31 @@ export class MtaStsChecker implements DomainChecker {
       }
 
       const isTesting = policy.mode === 'testing';
+      const mismatchedMxHosts = mxHosts.filter(
+        (host) =>
+          policy.mode !== 'none' &&
+          !policy.mx.some((pattern) => this.matchesMxPattern(host, pattern)),
+      );
+      const hasWarning =
+        isTesting ||
+        contentTypeWarning !== null ||
+        mismatchedMxHosts.length > 0;
+      const explanation =
+        mismatchedMxHosts.length > 0
+          ? 'Your policy lists different mail servers from your real ones.'
+          : (contentTypeWarning ??
+            `A valid MTA-STS policy file was found (mode: ${policy.mode}).`);
       return {
         checkType: this.checkType,
         category: 'DELIVERY',
-        logicalStatus: isTesting ? 'WARNING' : 'PASS',
+        logicalStatus: hasWarning ? 'WARNING' : 'PASS',
         severity: 'LOW',
         observedValue: `${dnsTxt} (mode=${policy.mode})`,
         expectedCondition: 'Valid MTA-STS policy in enforce mode',
         evidence: { dnsTxt, policyUrl, policy, policyFetched: true },
         source: 'mta-sts-https',
         observedAt,
-        explanation: isTesting
-          ? 'MTA-STS policy is valid and reachable, currently in testing mode.'
-          : 'MTA-STS DNS record and HTTPS policy file are valid and enforcing.',
+        explanation,
         recommendationCode: isTesting ? 'ENFORCE_MTA_STS' : null,
         errorReason: null,
         checkerVersion: DOMAIN_CHECKER_VERSION,
@@ -286,6 +376,26 @@ export class MtaStsChecker implements DomainChecker {
         ],
       };
     } catch (error) {
+      if (this.isPotentialPolicyHostResolutionError(error)) {
+        const host = new URL(policyUrl).hostname;
+        const resolution = await this.confirmPolicyHostResolution(host);
+        if (resolution.status === 'NO_ADDRESS') {
+          return this.buildMissingPolicyHostResult(
+            txtName,
+            dnsTxt,
+            policyUrl,
+            observedAt,
+          );
+        }
+        return this.buildPolicyRetrievalErrorResult(
+          resolution.reason ? new Error(resolution.reason) : error,
+          txtName,
+          dnsTxt,
+          policyUrl,
+          observedAt,
+        );
+      }
+
       return this.buildPolicyRetrievalErrorResult(
         error,
         txtName,
@@ -294,6 +404,173 @@ export class MtaStsChecker implements DomainChecker {
         observedAt,
       );
     }
+  }
+
+  private isPotentialPolicyHostResolutionError(error: unknown): boolean {
+    const reason = error instanceof Error ? error.message : '';
+    return (
+      isDnsNotFoundError(error) ||
+      /\b(ENOTFOUND|ENODATA|NXDOMAIN)\b/i.test(reason) ||
+      /did not resolve to any public IP address/i.test(reason)
+    );
+  }
+
+  private async confirmPolicyHostResolution(
+    hostname: string,
+  ): Promise<{ status: 'NO_ADDRESS' | 'ERROR'; reason?: string }> {
+    const systemResults = await Promise.allSettled([
+      this.dnsResolver.resolveA(hostname),
+      this.dnsResolver.resolveAaaa(hostname),
+    ]);
+
+    if (
+      systemResults.some(
+        (result) => result.status === 'fulfilled' && result.value.length > 0,
+      )
+    ) {
+      return {
+        status: 'ERROR',
+        reason: 'Policy host resolved in system DNS, but retrieval failed',
+      };
+    }
+
+    const systemConfirmsNoAddress = systemResults.every((result) => {
+      if (result.status === 'fulfilled') return true;
+      return this.isSystemDnsNotFoundError(result.reason);
+    });
+    if (!systemConfirmsNoAddress) {
+      return {
+        status: 'ERROR',
+        reason: 'System DNS returned a transient policy-host resolution error',
+      };
+    }
+
+    try {
+      const configuredUrl =
+        this.configService
+          ?.get<string>('DNS_DOH_FALLBACK_URL', DEFAULT_DOH_FALLBACK_URL)
+          ?.trim() ?? DEFAULT_DOH_FALLBACK_URL;
+      if (!configuredUrl.startsWith('https://')) {
+        throw new Error('Configured DNS DoH fallback URL must use HTTPS');
+      }
+
+      const results = await Promise.allSettled(
+        (
+          [
+            { type: 'A', recordType: 1 },
+            { type: 'AAAA', recordType: 28 },
+          ] as const
+        ).map(async ({ type, recordType }) => {
+          const separator = configuredUrl.includes('?') ? '&' : '?';
+          const url = `${configuredUrl}${separator}name=${encodeURIComponent(hostname)}&type=${type}`;
+          const response = await this.httpClient.get(url, {
+            allowHttp: false,
+            maxRedirects: 0,
+            timeoutMs: 5_000,
+            maxResponseBytes: 65_536,
+            headers: {
+              Accept: 'application/dns-json',
+              'User-Agent': 'EmailHealthSecurityPlatform/1.0',
+            },
+          });
+          if (response.statusCode !== 200) {
+            throw new Error(
+              `DoH resolver returned HTTP ${response.statusCode}`,
+            );
+          }
+
+          const parsed = JSON.parse(response.body) as DohAddressResponse;
+          if (parsed.Status !== 0 && parsed.Status !== 3) {
+            throw new Error(
+              `DoH resolver returned DNS status ${String(parsed.Status)}`,
+            );
+          }
+
+          const hasAddress = (parsed.Answer ?? []).some(
+            (answer) =>
+              answer.type === recordType &&
+              typeof answer.data === 'string' &&
+              isIP(answer.data) === (recordType === 1 ? 4 : 6),
+          );
+          return { hasAddress };
+        }),
+      );
+
+      if (
+        results.some(
+          (result) => result.status === 'fulfilled' && result.value.hasAddress,
+        )
+      ) {
+        return {
+          status: 'ERROR',
+          reason:
+            'DoH found a policy-host address despite the system-DNS error',
+        };
+      }
+      if (results.every((result) => result.status === 'fulfilled')) {
+        return { status: 'NO_ADDRESS' };
+      }
+      const failedResult = results.find(
+        (result) => result.status === 'rejected',
+      );
+      return {
+        status: 'ERROR',
+        reason:
+          failedResult?.status === 'rejected' &&
+          failedResult.reason instanceof Error
+            ? failedResult.reason.message
+            : 'DoH policy-host lookup failed',
+      };
+    } catch (error) {
+      return {
+        status: 'ERROR',
+        reason: error instanceof Error ? error.message : 'DoH lookup failed',
+      };
+    }
+  }
+
+  private isSystemDnsNotFoundError(error: unknown): boolean {
+    if (isDnsNotFoundError(error)) return true;
+    const reason = error instanceof Error ? error.message : '';
+    return /\b(ENOTFOUND|ENODATA|NXDOMAIN)\b/i.test(reason);
+  }
+
+  private buildMissingPolicyHostResult(
+    txtName: string,
+    dnsTxt: string,
+    policyUrl: string,
+    observedAt: Date,
+  ): CheckerResult {
+    const host = new URL(policyUrl).hostname;
+    return {
+      checkType: this.checkType,
+      category: 'DELIVERY',
+      logicalStatus: 'FAIL',
+      severity: 'MEDIUM',
+      observedValue: dnsTxt,
+      expectedCondition: 'Reachable HTTPS MTA-STS policy file',
+      evidence: {
+        dnsTxt,
+        policyUrl,
+        policyFetched: false,
+        policyHostHasAddress: false,
+      },
+      source: 'mta-sts-https',
+      observedAt,
+      explanation: `MTA-STS is announced in DNS, but we couldn't reach the policy file (${host} has no address). Senders ignore a policy they can't fetch, so it isn't protecting your mail.`,
+      recommendationCode: 'FIX_MTA_STS_POLICY_HOST',
+      errorReason: 'Policy host has no A or AAAA address in system DNS or DoH',
+      checkerVersion: DOMAIN_CHECKER_VERSION,
+      dnsRecords: [
+        {
+          queryName: txtName,
+          recordType: 'TXT',
+          rcode: 'NOERROR',
+          answers: [dnsTxt],
+          queriedAt: observedAt,
+        },
+      ],
+    };
   }
 
   private buildPolicyRetrievalErrorResult(
@@ -305,26 +582,18 @@ export class MtaStsChecker implements DomainChecker {
   ): CheckerResult {
     const reason =
       error instanceof Error ? error.message : 'Policy retrieval failed';
-    const isConfirmedNxdomain =
-      isDnsNotFoundError(error) ||
-      /\b(ENOTFOUND|NXDOMAIN)\b/i.test(reason) ||
-      reason.toLowerCase().includes('did not resolve');
     return {
       checkType: this.checkType,
       category: 'DELIVERY',
-      logicalStatus: isConfirmedNxdomain ? 'FAIL' : 'ERROR',
-      severity: isConfirmedNxdomain ? 'MEDIUM' : 'LOW',
+      logicalStatus: 'ERROR',
+      severity: 'LOW',
       observedValue: dnsTxt,
       expectedCondition: 'Reachable HTTPS MTA-STS policy file',
       evidence: { dnsTxt, policyUrl, policyFetched: false, error: reason },
       source: 'mta-sts-https',
       observedAt,
-      explanation: isConfirmedNxdomain
-        ? `MTA-STS DNS record exists, but policy host did not resolve: ${reason}`
-        : `MTA-STS DNS record exists, but policy file retrieval failed due to a transient or network error: ${reason}`,
-      recommendationCode: isConfirmedNxdomain
-        ? 'FIX_MTA_STS_POLICY_HOST'
-        : null,
+      explanation: `MTA-STS DNS record exists, but we couldn't check the policy file due to a transient or network error: ${reason}`,
+      recommendationCode: null,
       errorReason: reason,
       checkerVersion: DOMAIN_CHECKER_VERSION,
       dnsRecords: [
@@ -341,6 +610,21 @@ export class MtaStsChecker implements DomainChecker {
 
   private isValidMxPattern(pattern: string): boolean {
     return /^(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(pattern);
+  }
+
+  private matchesMxPattern(host: string, pattern: string): boolean {
+    const normalizedHost = host.toLowerCase().replace(/\.$/, '');
+    const normalizedPattern = pattern.toLowerCase().replace(/\.$/, '');
+    if (normalizedPattern.startsWith('*.')) {
+      const suffix = normalizedPattern.slice(2);
+      if (!normalizedHost.endsWith(`.${suffix}`)) return false;
+      const prefix = normalizedHost.slice(
+        0,
+        normalizedHost.length - suffix.length - 1,
+      );
+      return prefix.length > 0 && !prefix.includes('.');
+    }
+    return normalizedHost === normalizedPattern;
   }
 
   private parsePolicy(body: string): {

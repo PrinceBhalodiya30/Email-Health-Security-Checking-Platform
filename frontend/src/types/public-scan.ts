@@ -8,6 +8,8 @@ export type PublicScanStatus =
 export interface CreatePublicScanResponse {
   scanId: string;
   domain: string;
+  /** The exact name the visitor typed, when it differs from the scanned domain. */
+  enteredDomain?: string;
   status: PublicScanStatus;
   accessToken: string;
   expiresAt: string;

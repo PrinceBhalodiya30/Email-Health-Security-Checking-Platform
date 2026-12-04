@@ -136,7 +136,11 @@ export class DmarcService {
     };
   }
 
-  async getSummary(organisationId: string, domainId: string) {
+  async getSummary(
+    organisationId: string,
+    domainId: string,
+    { page, limit }: { page: number; limit: number } = { page: 1, limit: 20 },
+  ) {
     const domainRow = await this.prisma.domains.findFirst({
       where: {
         id: domainId,
@@ -183,13 +187,18 @@ export class DmarcService {
       }
     }
 
-    const topSources = [...ipTotals.values()]
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 20)
-      .map((s) => ({
-        ...s,
-        requiresInvestigation: s.unalignedCount > 0,
-      }));
+    const fullSorted = [...ipTotals.values()].sort((a, b) => b.count - a.count);
+    const sources = {
+      items: fullSorted
+        .slice((page - 1) * limit, (page - 1) * limit + limit)
+        .map((s) => ({
+          ...s,
+          requiresInvestigation: s.unalignedCount > 0,
+        })),
+      total: fullSorted.length,
+      page,
+      limit,
+    };
 
     return {
       domainId: domainRow.id,
@@ -203,7 +212,7 @@ export class DmarcService {
           ? Math.round((alignedMessages / totalMessages) * 100)
           : null,
       dispositions,
-      topSources,
+      sources,
       limitation:
         'DMARC aggregate statistics reflect only reports submitted by participating receiving providers. Unaligned or unfamiliar source IPs are signals for investigation, not proof of malicious intent.',
     };

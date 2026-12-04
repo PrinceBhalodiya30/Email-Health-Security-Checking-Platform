@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { NodeEnvironment, validateEnv } from './env.validation';
 
 describe('validateEnv', () => {
@@ -42,5 +43,39 @@ describe('validateEnv', () => {
     expect(() => validateEnv(invalidEnv)).toThrow(
       /Environment configuration validation failed:.*NODE_ENV/,
     );
+  });
+
+  it('fails when CAPTCHA is enabled without an implemented provider', () => {
+    expect(() => validateEnv({ ...validEnv, CAPTCHA_ENABLED: 'true' })).toThrow(
+      'CAPTCHA_ENABLED is true but no CAPTCHA provider is implemented. Set CAPTCHA_ENABLED=false.',
+    );
+  });
+
+  it('accepts CAPTCHA_ENABLED=false', () => {
+    const result = validateEnv({ ...validEnv, CAPTCHA_ENABLED: 'false' });
+
+    expect(result.CAPTCHA_ENABLED).toBe(false);
+  });
+
+  it('logs one warning in production when CAPTCHA is disabled', () => {
+    const warnSpy = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+
+    try {
+      validateEnv({
+        ...validEnv,
+        NODE_ENV: 'production',
+        IP_HASH_SECRET: 'a'.repeat(32),
+        CAPTCHA_ENABLED: 'false',
+      });
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        'CAPTCHA is disabled. Public scans rely on rate limits only.',
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

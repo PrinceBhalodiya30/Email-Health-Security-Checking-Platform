@@ -1026,9 +1026,11 @@ function deriveReportState(report: PublicScanReportResponse) {
 
 export function ScanReportBody({
   report,
+  enteredDomain,
   actions,
 }: Readonly<{
   report: PublicScanReportResponse;
+  enteredDomain?: string | null;
   actions?: ReactNode;
 }>) {
   const {
@@ -1126,6 +1128,12 @@ export function ScanReportBody({
               ? ` • Expires ${new Date(report.expiresAt).toLocaleDateString('en-GB')}`
               : ''}
           </p>
+          {enteredDomain && enteredDomain !== report.domain && (
+            <p className="text-[13px] text-on-surface-subtle">
+              You entered {enteredDomain}. We checked {report.domain}, because
+              email security is set for the main domain.
+            </p>
+          )}
         </div>
 
         <div className="flex flex-col items-start gap-1 md:items-end print:hidden">
@@ -1213,6 +1221,10 @@ export function ScanReportBody({
                 {report.scores.security !== null
                   ? `${report.scores.security}/100`
                   : 'Unavailable'}
+              </p>
+              <p className="text-[13px] text-on-surface-subtle">
+                DNS changes can take a while to appear. If you just fixed
+                something, wait a little and scan again.
               </p>
             </div>
           </div>

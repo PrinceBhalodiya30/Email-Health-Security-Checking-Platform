@@ -4,8 +4,8 @@ import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Search } from 'lucide-react';
 import { Fragment, useMemo, useState } from 'react';
 import { AdminShell } from '@/components/layout/admin-shell';
-import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Pagination } from '@/components/ui/pagination';
 import { apiRequest } from '@/lib/api/client';
 
 interface AdminAuditItem {
@@ -257,31 +257,13 @@ function AuditLogsContent() {
           </table>
         </div>
 
-        {total > 25 && (
-          <div className="flex items-center justify-between border-t border-outline-subtle px-6 py-3 text-[13px]">
-            <span className="text-on-surface-muted">
-              Page {page} of {Math.ceil(total / 25)} ({total} total events)
-            </span>
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                Previous
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={page * 25 >= total}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                Next
-              </Button>
-            </div>
-          </div>
-        )}
+        <Pagination
+          page={page}
+          limit={25}
+          total={total}
+          onPageChange={setPage}
+          isLoading={auditQuery.isFetching}
+        />
       </Card>
     </>
   );

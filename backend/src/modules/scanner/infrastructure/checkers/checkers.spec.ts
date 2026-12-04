@@ -1,9 +1,11 @@
 ﻿import { ConfigService } from '@nestjs/config';
+import { generateKeyPairSync } from 'node:crypto';
 import {
   DnsLookupError,
   DnsResolver,
 } from '../../../../infrastructure/dns/dns-resolver.interface';
 import { SafeHttpClientService } from '../../../../infrastructure/security/safe-http-client.service';
+import { SsrfGuardService } from '../../../../infrastructure/security/ssrf-guard.service';
 import { BlocklistProvider } from '../../domain/blocklist-provider.interface';
 import { DnssecProvider } from '../../domain/dnssec-provider.interface';
 import { RdapProvider } from '../../domain/rdap-provider.interface';
@@ -52,6 +54,16 @@ function makeDns(overrides: Partial<DnsResolver> = {}): DnsResolver {
   };
 }
 
+function rsaPkcs1Base64(bits: number): string {
+  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: bits });
+  return publicKey.export({ format: 'der', type: 'pkcs1' }).toString('base64');
+}
+
+function rsaSpkiBase64(bits: number): string {
+  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: bits });
+  return publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+}
+
 const mockConfig = {
   get: jest.fn((_k: string, fallback?: unknown) => fallback),
 } as unknown as ConfigService;
@@ -93,6 +105,75 @@ describe('Scanner Checkers', () => {
       }),
     ).execute(ctx);
     expect(err.logicalStatus).toBe('ERROR');
+  });
+
+  it('MxChecker handles implicit MX, CNAME targets, private addresses, and null MX', async () => {
+    const implicit = await new MxChecker(
+      makeDns({
+        resolveMx: jest.fn().mockResolvedValue([]),
+        resolveA: jest.fn((name: string) =>
+          name === 'example.com'
+            ? Promise.resolve(['93.184.216.34'])
+            : Promise.reject(new DnsLookupError('NXDOMAIN', 'none')),
+        ),
+      }),
+    ).execute(ctx);
+    expect(implicit.logicalStatus).toBe('FAIL');
+    expect(implicit.evidence.implicitMxCandidates).toContain('A 93.184.216.34');
+    expect(implicit.explanation).toContain('No MX record was found');
+
+    const cnameDns = makeDns({
+      resolveMx: jest
+        .fn()
+        .mockResolvedValue([{ priority: 10, exchange: 'mail.example.com' }]),
+      resolveA: jest.fn().mockResolvedValue(['93.184.216.34']),
+      resolveCname: jest.fn().mockResolvedValue(['mail-target.example.net']),
+    });
+    const cname = await new MxChecker(cnameDns).execute(ctx);
+    expect(cname.logicalStatus).toBe('WARNING');
+    expect(cname.explanation).toContain('points to another name');
+
+    const privateDns = makeDns({
+      resolveMx: jest
+        .fn()
+        .mockResolvedValue([{ priority: 10, exchange: 'mail.example.com' }]),
+      resolveA: jest.fn().mockResolvedValue(['10.0.0.5']),
+      resolveCname: jest
+        .fn()
+        .mockRejectedValue(new DnsLookupError('NODATA', 'none')),
+    });
+    const privateResult = await new MxChecker(
+      privateDns,
+      new SsrfGuardService(privateDns),
+    ).execute(ctx);
+    expect(privateResult.logicalStatus).toBe('WARNING');
+    expect(privateResult.evidence.privateMxTargets).toEqual([
+      'mail.example.com',
+    ]);
+
+    const publicDns = makeDns({
+      resolveMx: jest
+        .fn()
+        .mockResolvedValue([{ priority: 10, exchange: 'mail.example.com' }]),
+      resolveA: jest.fn().mockResolvedValue(['93.184.216.34']),
+      resolveCname: jest
+        .fn()
+        .mockRejectedValue(new DnsLookupError('NODATA', 'none')),
+    });
+    const publicResult = await new MxChecker(
+      publicDns,
+      new SsrfGuardService(publicDns),
+    ).execute(ctx);
+    expect(publicResult.logicalStatus).toBe('PASS');
+
+    const nullMx = await new MxChecker(
+      makeDns({
+        resolveMx: jest
+          .fn()
+          .mockResolvedValue([{ priority: 0, exchange: '.' }]),
+      }),
+    ).execute(ctx);
+    expect(nullMx.logicalStatus).toBe('WARNING');
   });
 
   it('SpfChecker validates syntax, multiple SPF, +all, and >10 lookups', async () => {
@@ -189,14 +270,59 @@ describe('Scanner Checkers', () => {
     expect(nestedTimeout.recommendationCode).toBe('REVIEW_SPF_INCLUDES');
   });
 
+  it('SpfChecker applies redirect precedence, all precedence, ptr, and mx name limits', async () => {
+    const redirectPlusAll = await new SpfChecker(
+      makeDns({
+        resolveTxt: jest
+          .fn()
+          .mockResolvedValue([
+            ['v=spf1 redirect=mail.example.com -all include:ignored.example'],
+          ]),
+      }),
+    ).execute(ctx);
+    expect(redirectPlusAll.logicalStatus).toBe('PASS');
+
+    const ptrRecord = await new SpfChecker(
+      makeDns({
+        resolveTxt: jest.fn().mockResolvedValue([['v=spf1 ptr -all']]),
+      }),
+    ).execute(ctx);
+    expect(ptrRecord.logicalStatus).toBe('PASS');
+    expect(ptrRecord.evidence.ptrMechanismPresent).toBe(true);
+    expect(ptrRecord.evidence.ptrNote).toContain('discouraged');
+
+    const mxNames = Array.from({ length: 11 }, (_, i) => ({
+      priority: i,
+      exchange: `mx${i}.example.com`,
+    }));
+    const mxOverflow = await new SpfChecker(
+      makeDns({
+        resolveMx: jest.fn().mockResolvedValue(mxNames),
+        resolveTxt: jest.fn().mockResolvedValue([['v=spf1 mx -all']]),
+      }),
+    ).execute(ctx);
+    expect(mxOverflow.logicalStatus).toBe('FAIL');
+    expect(mxOverflow.recommendationCode).toBe('REDUCE_SPF_MX_NAMES');
+
+    const includeNxdomain = await new SpfChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) =>
+          name === 'example.com'
+            ? Promise.resolve([['v=spf1 include:missing.example.net -all']])
+            : Promise.reject(new DnsLookupError('NXDOMAIN', 'none')),
+        ),
+      }),
+    ).execute(ctx);
+    expect(includeNxdomain.evidence.voidLookupCount).toBe(1);
+  });
+
   it('DkimChecker passes on valid selector key and returns NOT_ASSESSED when unknown', async () => {
+    const rsa2048 = rsaPkcs1Base64(2048);
     const valid = await new DkimChecker(
       makeDns({
         resolveTxt: jest.fn((name: string) =>
           name.startsWith('google.')
-            ? Promise.resolve([
-                ['v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC'],
-              ])
+            ? Promise.resolve([[`v=DKIM1; k=rsa; p=${rsa2048}`]])
             : Promise.reject(new DnsLookupError('NXDOMAIN', 'none')),
         ),
       }),
@@ -206,6 +332,196 @@ describe('Scanner Checkers', () => {
 
     const unknown = await new DkimChecker(makeDns(), mockConfig).execute(ctx);
     expect(unknown.logicalStatus).toBe('NOT_ASSESSED');
+  });
+
+  it('DkimChecker validates revoked, RSA, Ed25519, tags, and TXT chunking', async () => {
+    const executeRecord = async (record: string | string[][]) => {
+      const dns = makeDns({
+        resolveTxt: jest.fn((name: string) =>
+          name.startsWith('google.')
+            ? Promise.resolve(typeof record === 'string' ? [[record]] : record)
+            : Promise.reject(new DnsLookupError('NXDOMAIN', 'none')),
+        ),
+      });
+      return new DkimChecker(dns, mockConfig).execute(ctx);
+    };
+
+    const revoked = await executeRecord('v=DKIM1; k=rsa; p=; t=y');
+    expect(revoked.logicalStatus).toBe('WARNING');
+    expect(JSON.stringify(revoked.evidence)).toContain('"revoked":true');
+    expect(JSON.stringify(revoked.evidence)).toContain('"keyType":"rsa"');
+    expect(JSON.stringify(revoked.evidence)).toContain('"validKey":false');
+
+    const rsa512 = await executeRecord(
+      `v=DKIM1; k=rsa; p=${rsaPkcs1Base64(512)}`,
+    );
+    expect(rsa512.logicalStatus).toBe('FAIL');
+    expect(JSON.stringify(rsa512.evidence)).toContain('"keyBits":512');
+
+    const rsa1024 = await executeRecord(
+      `k=rsa; t=s; p=${rsaPkcs1Base64(1024)};`,
+    );
+    expect(rsa1024.logicalStatus).toBe('PASS');
+    expect(JSON.stringify(rsa1024.evidence)).toContain('"keyType":"rsa"');
+    expect(JSON.stringify(rsa1024.evidence)).toContain('"keyBits":1024');
+    expect(JSON.stringify(rsa1024.evidence)).toContain('"hadVersionTag":false');
+    expect(rsa1024.evidence.keyAdvisories).toContain(
+      'works, but 2048 bits is recommended',
+    );
+
+    const rsa2048Result = await executeRecord(
+      `  K = RSA ; T = s ; P = ${rsaPkcs1Base64(2048)} ; `,
+    );
+    expect(rsa2048Result.logicalStatus).toBe('PASS');
+    expect(JSON.stringify(rsa2048Result.evidence)).toContain('"keyBits":2048');
+    expect(JSON.stringify(rsa2048Result.evidence)).toContain(
+      '"hadVersionTag":false',
+    );
+    expect(JSON.stringify(rsa2048Result.evidence)).toContain('"testing":false');
+
+    const rsaSpkiResult = await executeRecord(
+      `v=DKIM1; k=rsa; p=${rsaSpkiBase64(2048)}`,
+    );
+    expect(rsaSpkiResult.logicalStatus).toBe('PASS');
+    expect(JSON.stringify(rsaSpkiResult.evidence)).toContain('"keyBits":2048');
+
+    const invalidBase64 = await executeRecord('v=DKIM1; k=rsa; p=%%%');
+    expect(invalidBase64.logicalStatus).toBe('FAIL');
+
+    const edValid = await executeRecord(
+      `v=DKIM1; k=ed25519; p=${Buffer.alloc(32, 1).toString('base64')}`,
+    );
+    expect(edValid.logicalStatus).toBe('PASS');
+    expect(JSON.stringify(edValid.evidence)).toContain('"keyType":"ed25519"');
+    expect(JSON.stringify(edValid.evidence)).toContain('"keyBits":256');
+
+    const edWrong = await executeRecord(
+      `v=DKIM1; k=ed25519; p=${Buffer.alloc(31, 1).toString('base64')}`,
+    );
+    expect(edWrong.logicalStatus).toBe('FAIL');
+
+    const testing = await executeRecord(
+      `v=DKIM1; k=rsa; p=${rsaPkcs1Base64(2048)}; t=y`,
+    );
+    expect(testing.logicalStatus).toBe('WARNING');
+    expect(JSON.stringify(testing.evidence)).toContain(
+      't=y marks this key as in testing mode.',
+    );
+
+    const testingAndStrict = await executeRecord(
+      `v=DKIM1; k=rsa; p=${rsaPkcs1Base64(2048)}; t=y:s`,
+    );
+    expect(testingAndStrict.logicalStatus).toBe('WARNING');
+    expect(JSON.stringify(testingAndStrict.evidence)).toContain(
+      '"flags":"y:s"',
+    );
+    expect(JSON.stringify(testingAndStrict.evidence)).toContain(
+      '"testing":true',
+    );
+
+    const unknownKey = await executeRecord('v=DKIM1; k=future-key; p=ignored');
+    expect(unknownKey.logicalStatus).toBe('PASS');
+    expect(JSON.stringify(unknownKey.evidence)).toContain('Unknown DKIM key');
+
+    const unknownTag = await executeRecord(
+      `v=DKIM1; k=rsa; p=${rsaPkcs1Base64(2048)}; x=ignored`,
+    );
+    expect(unknownTag.logicalStatus).toBe('PASS');
+
+    const unsupportedVersion = await executeRecord(
+      `v=DKIM2; k=rsa; p=${rsaPkcs1Base64(2048)}`,
+    );
+    expect(unsupportedVersion.logicalStatus).toBe('FAIL');
+    expect(JSON.stringify(unsupportedVersion.evidence)).toContain(
+      'Unsupported DKIM key version: DKIM2.',
+    );
+    expect(JSON.stringify(unsupportedVersion.evidence)).toContain(
+      '"hadVersionTag":true',
+    );
+
+    const versionNotFirst = await executeRecord(
+      `k=rsa; v=DKIM1; p=${rsaPkcs1Base64(2048)}`,
+    );
+    expect(versionNotFirst.logicalStatus).toBe('FAIL');
+    expect(JSON.stringify(versionNotFirst.evidence)).toContain(
+      'The v= tag must be the first DKIM key tag.',
+    );
+
+    const missingPublicKey = await executeRecord('v=DKIM1; k=rsa; x=ignored');
+    expect(missingPublicKey.logicalStatus).toBe('NOT_ASSESSED');
+    expect(JSON.stringify(missingPublicKey.evidence)).not.toContain(
+      '"foundSelectors"',
+    );
+
+    const twoRows = await executeRecord([
+      ['v=spf1 -all'],
+      [`k=rsa; t=s; p=${rsaPkcs1Base64(2048)};`],
+    ]);
+    expect(twoRows.logicalStatus).toBe('PASS');
+    expect(JSON.stringify(twoRows.evidence)).toContain('"selector":"google"');
+    expect(JSON.stringify(twoRows.evidence)).toContain('"hadVersionTag":false');
+
+    const rsa2048 = rsaPkcs1Base64(2048);
+    const splitAt255 = [rsa2048.slice(0, 255), rsa2048.slice(255)];
+    const longKey = await executeRecord([
+      [`v=DKIM1; k=rsa; p=${splitAt255[0]}`, splitAt255[1]],
+    ]);
+    expect(longKey.logicalStatus).toBe('PASS');
+  });
+
+  it('DkimChecker finds provider selectors whose RSA records omit the optional version tag', async () => {
+    const rsa2048 = rsaPkcs1Base64(2048);
+    const providerSelectors = ['s1', 's2', 'k1'];
+    const result = await new DkimChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) => {
+          if (name === 'example.com') {
+            return Promise.reject(new DnsLookupError('NXDOMAIN', 'none'));
+          }
+          const selector = providerSelectors.find((candidate) =>
+            name.startsWith(`${candidate}._domainkey.`),
+          );
+          return selector
+            ? Promise.resolve([[`k=rsa; t=s; p=${rsa2048};`]])
+            : Promise.reject(new DnsLookupError('NXDOMAIN', 'none'));
+        }),
+      }),
+      mockConfig,
+    ).execute(ctx);
+
+    expect(result.logicalStatus).toBe('PASS');
+    for (const selector of providerSelectors) {
+      expect(JSON.stringify(result.evidence.foundSelectors)).toContain(
+        `"selector":"${selector}"`,
+      );
+    }
+    expect(JSON.stringify(result.evidence.foundSelectors)).toContain(
+      '"hadVersionTag":false',
+    );
+  });
+
+  it('DkimChecker does not lower PASS when another selector has a weak RSA key', async () => {
+    const rsa2048 = rsaPkcs1Base64(2048);
+    const rsa512 = rsaPkcs1Base64(512);
+    const result = await new DkimChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) => {
+          if (name.startsWith('google._domainkey.')) {
+            return Promise.resolve([[`v=DKIM1; k=rsa; p=${rsa2048}`]]);
+          }
+          if (name.startsWith('s1._domainkey.')) {
+            return Promise.resolve([[`v=DKIM1; k=rsa; p=${rsa512}`]]);
+          }
+          return Promise.reject(new DnsLookupError('NXDOMAIN', 'none'));
+        }),
+      }),
+      mockConfig,
+    ).execute(ctx);
+
+    expect(result.logicalStatus).toBe('PASS');
+    expect(result.evidence.keyAdvisories).toContain(
+      'RSA key is 512 bits; it is too short.',
+    );
   });
 
   it('DmarcChecker handles reject, none, multiple, and malformed records', async () => {
@@ -235,6 +551,67 @@ describe('Scanner Checkers', () => {
       }),
     ).execute(ctx);
     expect(malformed.logicalStatus).toBe('FAIL');
+  });
+
+  it('DmarcChecker ignores non-leading v, ignores pct, and checks external reporting', async () => {
+    const vNotFirst = await new DmarcChecker(
+      makeDns({
+        resolveTxt: jest
+          .fn()
+          .mockResolvedValue([
+            ['p=reject; v=DMARC1'],
+            ['v=DMARC1; p=reject'],
+            ['v=DMARC1; p=reject'],
+          ]),
+      }),
+    ).execute(ctx);
+    expect(vNotFirst.logicalStatus).toBe('FAIL');
+
+    const pct = await new DmarcChecker(
+      makeDns({
+        resolveTxt: jest
+          .fn()
+          .mockResolvedValue([['  V = DMARC1 ; P = reject ; pct = 25 ']]),
+      }),
+    ).execute(ctx);
+    expect(pct.logicalStatus).toBe('PASS');
+    expect(pct.evidence.pctTagIgnored).toBe(true);
+
+    const externalMissing = await new DmarcChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) =>
+          name.startsWith('_dmarc.')
+            ? Promise.resolve([
+                ['v=DMARC1; p=reject; rua=mailto:reports@ondmarc.com'],
+              ])
+            : name.includes('._report._dmarc.')
+              ? Promise.reject(new DnsLookupError('NXDOMAIN', 'none'))
+              : Promise.reject(new DnsLookupError('NXDOMAIN', 'none')),
+        ),
+      }),
+    ).execute(ctx);
+    expect(externalMissing.logicalStatus).toBe('PASS');
+    expect(JSON.stringify(externalMissing.evidence)).toContain(
+      '"externalDomain":"ondmarc.com"',
+    );
+    expect(JSON.stringify(externalMissing.evidence)).toContain(
+      '"authorised":false',
+    );
+
+    const externalLookupError = await new DmarcChecker(
+      makeDns({
+        resolveTxt: jest.fn((name: string) =>
+          name.startsWith('_dmarc.')
+            ? Promise.resolve([
+                ['v=DMARC1; p=reject; ruf=mailto:failure@ondmarc.com'],
+              ])
+            : Promise.reject(new DnsLookupError('TIMEOUT', 'timed out')),
+        ),
+      }),
+    ).execute(ctx);
+    expect(JSON.stringify(externalLookupError.evidence)).toContain(
+      '"lookupError":true',
+    );
   });
 
   it('MtaStsChecker classifies missing TXT, valid policy, NXDOMAIN, HTTP 403/500/404, timeouts, and invalid syntax/MX', async () => {
@@ -285,13 +662,83 @@ describe('Scanner Checkers', () => {
     ).toBe('PASS');
 
     const httpNxdomain = {
-      get: jest
-        .fn()
-        .mockRejectedValue(new Error('Host mta-sts.example.com ENOTFOUND')),
+      get: jest.fn().mockImplementation((url: string) =>
+        url.includes('type=A') || url.includes('type=AAAA')
+          ? Promise.resolve({
+              statusCode: 200,
+              headers: {},
+              body: '{"Status":3,"Answer":[]}',
+              finalUrl: url,
+            })
+          : Promise.reject(
+              new Error('Target host did not resolve to any public IP address'),
+            ),
+      ),
     } as unknown as SafeHttpClientService;
     const nxdomain = await new MtaStsChecker(dns, httpNxdomain).execute(ctx);
     expect(nxdomain.logicalStatus).toBe('FAIL');
     expect(nxdomain.recommendationCode).toBe('FIX_MTA_STS_POLICY_HOST');
+    expect(nxdomain.explanation).toBe(
+      "MTA-STS is announced in DNS, but we couldn't reach the policy file (mta-sts.example.com has no address). Senders ignore a policy they can't fetch, so it isn't protecting your mail.",
+    );
+
+    const dohFindsAddress = {
+      get: jest.fn().mockImplementation((url: string) =>
+        url.includes('type=A')
+          ? Promise.resolve({
+              statusCode: 200,
+              headers: {},
+              body: '{"Status":0,"Answer":[{"type":1,"data":"8.8.8.8"}]}',
+              finalUrl: url,
+            })
+          : url.includes('type=AAAA')
+            ? Promise.resolve({
+                statusCode: 200,
+                headers: {},
+                body: '{"Status":0,"Answer":[]}',
+                finalUrl: url,
+              })
+            : Promise.reject(
+                new Error(
+                  'Target host did not resolve to any public IP address',
+                ),
+              ),
+      ),
+    } as unknown as SafeHttpClientService;
+    const dohAddressResult = await new MtaStsChecker(
+      dns,
+      dohFindsAddress,
+    ).execute(ctx);
+    expect(dohAddressResult.logicalStatus).toBe('ERROR');
+    expect(dohAddressResult.recommendationCode).toBeNull();
+    expect(dohAddressResult.explanation).toContain(
+      "we couldn't check the policy file",
+    );
+
+    const systemServfailDns = makeDns({
+      ...withMx,
+      resolveTxt: jest.fn().mockResolvedValue([['v=STSv1; id=20260101']]),
+      resolveA: jest
+        .fn()
+        .mockRejectedValue(new DnsLookupError('SERVFAIL', 'resolver failed')),
+      resolveAaaa: jest
+        .fn()
+        .mockRejectedValue(new DnsLookupError('NODATA', 'no IPv6 data')),
+    });
+    const systemServfailGet = jest
+      .fn()
+      .mockRejectedValue(
+        new Error('Target host did not resolve to any public IP address'),
+      );
+    const systemServfailHttp = {
+      get: systemServfailGet,
+    } as unknown as SafeHttpClientService;
+    const systemServfail = await new MtaStsChecker(
+      systemServfailDns,
+      systemServfailHttp,
+    ).execute(ctx);
+    expect(systemServfail.logicalStatus).toBe('ERROR');
+    expect(systemServfailGet).toHaveBeenCalledTimes(1);
 
     const http403 = {
       get: jest.fn().mockResolvedValue({
@@ -358,6 +805,104 @@ describe('Scanner Checkers', () => {
     const badMx = await new MtaStsChecker(dns, httpBadMx).execute(ctx);
     expect(badMx.logicalStatus).toBe('FAIL');
     expect(badMx.recommendationCode).toBe('FIX_MTA_STS_POLICY_SYNTAX');
+  });
+
+  it('MtaStsChecker validates TXT ids, redirects, content types, modes, and MX patterns', async () => {
+    const dns = makeDns({
+      resolveMx: jest
+        .fn()
+        .mockResolvedValue([{ exchange: 'mx.example.com', priority: 10 }]),
+      resolveTxt: jest.fn().mockResolvedValue([['v=STSv1; id=valid123']]),
+    });
+
+    const badIdDns = makeDns({
+      resolveMx: jest
+        .fn()
+        .mockResolvedValue([{ exchange: 'mx.example.com', priority: 10 }]),
+      resolveTxt: jest.fn().mockResolvedValue([['v=STSv1; id=bad id!']]),
+    });
+    expect(
+      (
+        await new MtaStsChecker(badIdDns, {} as SafeHttpClientService).execute(
+          ctx,
+        )
+      ).logicalStatus,
+    ).toBe('WARNING');
+
+    const redirect = {
+      get: jest.fn().mockResolvedValue({
+        statusCode: 302,
+        headers: { location: '/redirected.txt' },
+        body: '',
+        finalUrl: 'https://mta-sts.example.com/.well-known/mta-sts.txt',
+      }),
+    } as unknown as SafeHttpClientService;
+    expect(
+      (await new MtaStsChecker(dns, redirect).execute(ctx)).logicalStatus,
+    ).toBe('WARNING');
+
+    const textPolicy = {
+      get: jest.fn().mockResolvedValue({
+        statusCode: 200,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+        body: 'version: STSv1\nmode: enforce\nmx: *.example.com\nmax_age: 86400\n',
+        finalUrl: 'https://mta-sts.example.com/.well-known/mta-sts.txt',
+      }),
+    } as unknown as SafeHttpClientService;
+    expect(
+      (await new MtaStsChecker(dns, textPolicy).execute(ctx)).logicalStatus,
+    ).toBe('PASS');
+
+    const wrongType = {
+      get: jest.fn().mockResolvedValue({
+        statusCode: 200,
+        headers: { 'content-type': 'application/octet-stream' },
+        body: 'version: STSv1\nmode: testing\nmx: *.example.com\nmax_age: 86400\n',
+        finalUrl: 'https://mta-sts.example.com/.well-known/mta-sts.txt',
+      }),
+    } as unknown as SafeHttpClientService;
+    expect(
+      (await new MtaStsChecker(dns, wrongType).execute(ctx)).logicalStatus,
+    ).toBe('WARNING');
+
+    const mismatch = {
+      get: jest.fn().mockResolvedValue({
+        statusCode: 200,
+        headers: { 'content-type': 'text/plain' },
+        body: 'version: STSv1\nmode: enforce\nmx: mail.other.com\nmax_age: 86400\n',
+        finalUrl: 'https://mta-sts.example.com/.well-known/mta-sts.txt',
+      }),
+    } as unknown as SafeHttpClientService;
+    const mismatchResult = await new MtaStsChecker(dns, mismatch).execute(ctx);
+    expect(mismatchResult.logicalStatus).toBe('WARNING');
+    expect(mismatchResult.explanation).toBe(
+      'Your policy lists different mail servers from your real ones.',
+    );
+
+    const modeNone = {
+      get: jest.fn().mockResolvedValue({
+        statusCode: 200,
+        headers: { 'content-type': 'text/plain' },
+        body: 'version: STSv1\nmode: none\nmax_age: 86400\n',
+        finalUrl: 'https://mta-sts.example.com/.well-known/mta-sts.txt',
+      }),
+    } as unknown as SafeHttpClientService;
+    expect(
+      (await new MtaStsChecker(dns, modeNone).execute(ctx)).logicalStatus,
+    ).toBe('PASS');
+
+    const missingAge = {
+      get: jest.fn().mockResolvedValue({
+        statusCode: 200,
+        headers: { 'content-type': 'text/plain' },
+        body: 'version: STSv1\nmode: enforce\nmx: *.example.com\n',
+        finalUrl: 'https://mta-sts.example.com/.well-known/mta-sts.txt',
+      }),
+    } as unknown as SafeHttpClientService;
+    const missingAgeResult = await new MtaStsChecker(dns, missingAge).execute(
+      ctx,
+    );
+    expect(missingAgeResult.logicalStatus).toBe('FAIL');
   });
 
   it('TlsRptChecker and CaaChecker validate syntax and records', async () => {
@@ -481,6 +1026,52 @@ describe('Scanner Checkers', () => {
     expect(caaInherited.evidence.inheritedFrom).toBe('example.com');
   });
 
+  it('CaaChecker handles issue semicolon, iodef-only, issuewild, and critical unknown tags', async () => {
+    const noIssuance = await new CaaChecker(
+      makeDns({
+        resolveCaa: jest.fn().mockResolvedValue([{ critical: 0, issue: ';' }]),
+      }),
+    ).execute(ctx);
+    expect(noIssuance.logicalStatus).toBe('PASS');
+    expect(noIssuance.explanation).toBe(
+      'No certificate authority is allowed to issue certificates.',
+    );
+
+    const iodefOnly = await new CaaChecker(
+      makeDns({
+        resolveCaa: jest
+          .fn()
+          .mockResolvedValue([
+            { critical: 0, iodef: 'mailto:security@example.com' },
+          ]),
+      }),
+    ).execute(ctx);
+    expect(iodefOnly.evidence.iodefOnly).toBe(true);
+    expect(iodefOnly.explanation).toContain(
+      'no certificate issuance restriction',
+    );
+
+    const issuewild = await new CaaChecker(
+      makeDns({
+        resolveCaa: jest
+          .fn()
+          .mockResolvedValue([{ critical: 0, issuewild: 'letsencrypt.org' }]),
+      }),
+    ).execute(ctx);
+    expect(issuewild.evidence.issueWildValues).toEqual(['letsencrypt.org']);
+
+    const criticalUnknown = await new CaaChecker(
+      makeDns({
+        resolveCaa: jest
+          .fn()
+          .mockResolvedValue([
+            { critical: 128, tag: 'privacy', value: 'none' },
+          ]),
+      }),
+    ).execute(ctx);
+    expect(criticalUnknown.evidence.criticalUnknownTags).toEqual(['privacy']);
+  });
+
   it('DnssecChecker distinguishes SECURE, INSECURE, BOGUS, and UNCONFIGURED', async () => {
     const makeProvider = (
       status: 'SECURE' | 'INSECURE' | 'BOGUS' | 'UNCONFIGURED',
@@ -554,6 +1145,53 @@ describe('Scanner Checkers', () => {
       (await new BlocklistsChecker(dnsWithIp, listed).execute(ctx))
         .logicalStatus,
     ).toBe('FAIL');
+
+    const policyOnly: BlocklistProvider = {
+      checkDomain: jest.fn().mockResolvedValue({
+        configuredProviders: ['zen.spamhaus.org'],
+        results: [
+          {
+            provider: 'zen.spamhaus.org',
+            target: '93.184.216.34',
+            status: 'POLICY_LISTED',
+            observedAt: new Date(),
+            detail: '127.0.0.10',
+          },
+        ],
+        observedAt: new Date(),
+        limitationNote: 'checked',
+      }),
+    };
+    const policyResult = await new BlocklistsChecker(
+      dnsWithIp,
+      policyOnly,
+    ).execute(ctx);
+    expect(policyResult.logicalStatus).toBe('PASS');
+    expect(policyResult.evidence.policyListedCount).toBe(1);
+    expect(policyResult.explanation).toContain(
+      'not supposed to send mail directly',
+    );
+
+    const unavailable: BlocklistProvider = {
+      checkDomain: jest.fn().mockResolvedValue({
+        configuredProviders: ['zen.spamhaus.org'],
+        results: [
+          {
+            provider: 'zen.spamhaus.org',
+            target: '93.184.216.34',
+            status: 'UNAVAILABLE',
+            observedAt: new Date(),
+            detail: '127.255.255.254',
+          },
+        ],
+        observedAt: new Date(),
+        limitationNote: 'checked',
+      }),
+    };
+    expect(
+      (await new BlocklistsChecker(dnsWithIp, unavailable).execute(ctx))
+        .logicalStatus,
+    ).toBe('ERROR');
   });
 
   it('DomainExpiryChecker handles valid, redacted, and RDAP timeout without faking expiry', async () => {
@@ -602,6 +1240,33 @@ describe('Scanner Checkers', () => {
     expect(
       (await new DomainExpiryChecker(timeout).execute(ctx)).logicalStatus,
     ).toBe('ERROR');
+
+    const today = await new DomainExpiryChecker({
+      lookupDomain: jest.fn().mockResolvedValue({
+        status: 'FOUND',
+        source: 'rdap.org fallback',
+        observedAt: new Date(),
+        expiresAt: new Date().toISOString(),
+        registrar: null,
+        domainStatus: ['active'],
+        reason: null,
+      }),
+    }).execute(ctx);
+    expect(today.logicalStatus).toBe('FAIL');
+    expect(today.evidence.source).toBe('rdap.org fallback');
+
+    const past = await new DomainExpiryChecker({
+      lookupDomain: jest.fn().mockResolvedValue({
+        status: 'FOUND',
+        source: 'registry RDAP',
+        observedAt: new Date(),
+        expiresAt: new Date(Date.now() - 86400 * 1000).toISOString(),
+        registrar: null,
+        domainStatus: ['inactive'],
+        reason: null,
+      }),
+    }).execute(ctx);
+    expect(past.logicalStatus).toBe('FAIL');
   });
 
   it('LookalikeDomainsChecker classifies TLD variants, typos, shared/unrelated DNS infra as INFO without false FAIL/WARNING', async () => {
@@ -734,6 +1399,7 @@ describe('Scanner Checkers', () => {
   });
 
   it('DkimChecker derives platform selectors from SPF includes', async () => {
+    const rsa2048 = rsaPkcs1Base64(2048);
     const klaviyoDkim = await new DkimChecker(
       makeDns({
         resolveTxt: jest.fn((name: string) => {
@@ -743,9 +1409,7 @@ describe('Scanner Checkers', () => {
             ]);
           }
           if (name === 'kl._domainkey.example.com') {
-            return Promise.resolve([
-              ['v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC'],
-            ]);
+            return Promise.resolve([[`v=DKIM1; k=rsa; p=${rsa2048}`]]);
           }
           return Promise.reject(new DnsLookupError('NXDOMAIN', 'none'));
         }),
@@ -764,6 +1428,7 @@ describe('Scanner Checkers', () => {
   });
 
   it('DkimChecker derives selectors recursively from nested SPF includes and redirect=, maps platforms, and notes truncation at 20', async () => {
+    const rsa2048 = rsaPkcs1Base64(2048);
     const nestedDkim = await new DkimChecker(
       makeDns({
         resolveTxt: jest.fn((name: string) => {
@@ -778,9 +1443,7 @@ describe('Scanner Checkers', () => {
             ]);
           }
           if (name === 'selector1._domainkey.example.com') {
-            return Promise.resolve([
-              ['v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC'],
-            ]);
+            return Promise.resolve([[`v=DKIM1; k=rsa; p=${rsa2048}`]]);
           }
           return Promise.reject(new DnsLookupError('NXDOMAIN', 'none'));
         }),
@@ -996,7 +1659,7 @@ describe('Scanner Checkers', () => {
 
     expect(res.logicalStatus).toBe('NOT_ASSESSED');
     expect(res.explanation).toContain(
-      "DKIM couldn't be checked: we don't know your selector",
+      "We didn't find a DKIM key among the names we tried",
     );
     expect(res.evidence.evaluatedIncludes).toEqual([
       {
@@ -1170,7 +1833,7 @@ describe('Scanner Checkers', () => {
       }),
     ).execute({ ...ctx, domain: 'next.co.uk' });
     expect(noHits.logicalStatus).toBe('PASS');
-    expect(noHits.evidence.sampledCount).toBe(3);
+    expect(noHits.evidence.sampledCount).toBe(6);
 
     const someHits = await new LookalikeDomainsChecker(
       makeDns({
@@ -1185,7 +1848,7 @@ describe('Scanner Checkers', () => {
       }),
     ).execute({ ...ctx, domain: 'next.co.uk' });
     expect(someHits.logicalStatus).toBe('INFO');
-    expect(someHits.evidence.sampledCount).toBe(3);
+    expect(someHits.evidence.sampledCount).toBe(6);
     expect(someHits.evidence.activeSignals).toHaveLength(1);
 
     const allHits = await new LookalikeDomainsChecker(
@@ -1197,7 +1860,7 @@ describe('Scanner Checkers', () => {
       }),
     ).execute({ ...ctx, domain: 'next.co.uk' });
     expect(allHits.logicalStatus).toBe('INFO');
-    expect(allHits.evidence.sampledCount).toBe(3);
-    expect(allHits.evidence.activeSignals).toHaveLength(3);
+    expect(allHits.evidence.sampledCount).toBe(6);
+    expect(allHits.evidence.activeSignals).toHaveLength(6);
   });
 });

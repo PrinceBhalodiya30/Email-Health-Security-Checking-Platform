@@ -66,6 +66,9 @@ export class HttpRdapProvider implements RdapProvider {
       const payload = cached.response as unknown as RdapLookupResult;
       return {
         ...payload,
+        source: this.rdapSourceName(
+          typeof payload.source === 'string' ? payload.source : '',
+        ),
         observedAt: new Date(payload.observedAt),
       };
     }
@@ -112,7 +115,7 @@ export class HttpRdapProvider implements RdapProvider {
       if (response.statusCode === 404) {
         return {
           status: 'NOT_FOUND',
-          source: response.finalUrl,
+          source: this.rdapSourceName(response.finalUrl),
           observedAt: new Date(),
           expiresAt: null,
           registrar: null,
@@ -124,7 +127,7 @@ export class HttpRdapProvider implements RdapProvider {
       if (response.statusCode !== 200) {
         return {
           status: 'UNAVAILABLE',
-          source: response.finalUrl,
+          source: this.rdapSourceName(response.finalUrl),
           observedAt: new Date(),
           expiresAt: null,
           registrar: null,
@@ -137,7 +140,7 @@ export class HttpRdapProvider implements RdapProvider {
       if (typeof parsed !== 'object' || parsed === null) {
         return {
           status: 'ERROR',
-          source: response.finalUrl,
+          source: this.rdapSourceName(response.finalUrl),
           observedAt: new Date(),
           expiresAt: null,
           registrar: null,
@@ -156,7 +159,7 @@ export class HttpRdapProvider implements RdapProvider {
 
       const result: RdapLookupResult = {
         status: expiresAt ? 'FOUND' : 'REDACTED',
-        source: response.finalUrl,
+        source: this.rdapSourceName(response.finalUrl),
         observedAt: new Date(),
         expiresAt,
         registrar: this.extractRegistrar(parsed.entities),
@@ -192,7 +195,7 @@ export class HttpRdapProvider implements RdapProvider {
     } catch (error) {
       return {
         status: 'ERROR',
-        source: targetUrl,
+        source: this.rdapSourceName(targetUrl),
         observedAt: new Date(),
         expiresAt: null,
         registrar: null,
@@ -292,6 +295,10 @@ export class HttpRdapProvider implements RdapProvider {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
 
     return this.httpClient.get(url, opts);
+  }
+
+  private rdapSourceName(url: string): 'registry RDAP' | 'rdap.org fallback' {
+    return url.includes('rdap.org/') ? 'rdap.org fallback' : 'registry RDAP';
   }
 
   private extractRegistrar(

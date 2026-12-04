@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { StatusBadge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
+import { Pagination, PaginatedResponse } from '@/components/ui/pagination';
 import { apiRequest } from '@/lib/api/client';
 
 interface ManagedDomain {
@@ -22,7 +23,7 @@ interface DmarcSummary {
   failedMessages: number;
   alignmentRatePercent: number | null;
   dispositions: { NONE: number; QUARANTINE: number; REJECT: number };
-  topSources: Array<{
+  sources: PaginatedResponse<{
     sourceIp: string;
     count: number;
     unalignedCount: number;
@@ -36,14 +37,19 @@ function DmarcReportsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>)
   const [selectedDomainId, setSelectedDomainId] = useState<string>('');
   const [uploadMsg, setUploadMsg] = useState<string | null>(null);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
+  const [sourcePage, setSourcePage] = useState(1);
 
   const domainsQuery = useQuery({
     queryKey: ['domains', activeOrgId],
     queryFn: () =>
-      apiRequest<ManagedDomain[]>(`/organisations/${activeOrgId}/domains`),
+      apiRequest<PaginatedResponse<ManagedDomain>>(
+        `/organisations/${activeOrgId}/domains?page=1&limit=100`,
+      ),
   });
 
-  const verifiedDomains = (domainsQuery.data ?? []).filter((d) => d.isVerified);
+  const verifiedDomains = (domainsQuery.data?.items ?? []).filter(
+    (d) => d.isVerified,
+  );
   const hasSelectedInOrg = verifiedDomains.some(
     (d) => d.id === selectedDomainId,
   );
@@ -52,11 +58,11 @@ function DmarcReportsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>)
     : (verifiedDomains[0]?.id ?? '');
 
   const summaryQuery = useQuery({
-    queryKey: ['dmarc-summary', activeOrgId, effectiveDomainId],
+    queryKey: ['dmarc-summary', activeOrgId, effectiveDomainId, sourcePage],
     enabled: Boolean(effectiveDomainId),
     queryFn: () =>
       apiRequest<DmarcSummary>(
-        `/organisations/${activeOrgId}/domains/${effectiveDomainId}/dmarc/summary`,
+        `/organisations/${activeOrgId}/domains/${effectiveDomainId}/dmarc/summary?page=${sourcePage}&limit=20`,
       ),
   });
 
@@ -300,7 +306,7 @@ function DmarcReportsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>)
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-outline-subtle">
-                      {summary.topSources.length === 0 ? (
+                      {summary.sources.items.length === 0 ? (
                         <tr>
                           <td
                             colSpan={4}
@@ -311,7 +317,7 @@ function DmarcReportsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>)
                           </td>
                         </tr>
                       ) : (
-                        summary.topSources.map((src) => (
+                        summary.sources.items.map((src) => (
                           <tr key={src.sourceIp}>
                             <td className="px-5 py-3 font-mono font-semibold text-on-surface">
                               {src.sourceIp}
@@ -338,6 +344,13 @@ function DmarcReportsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>)
                     </tbody>
                   </table>
                 </div>
+                <Pagination
+                  page={sourcePage}
+                  limit={summary.sources.limit}
+                  total={summary.sources.total}
+                  onPageChange={setSourcePage}
+                  isLoading={summaryQuery.isFetching}
+                />
               </Card>
 
               <div className="flex items-start gap-2.5 rounded-xl border border-outline-subtle bg-surface p-4 text-[12px] text-on-surface-muted">

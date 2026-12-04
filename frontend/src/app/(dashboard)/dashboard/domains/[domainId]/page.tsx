@@ -18,6 +18,7 @@ import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Pagination, PaginatedResponse } from '@/components/ui/pagination';
 import { apiRequest } from '@/lib/api/client';
 
 interface DomainDetail {
@@ -77,6 +78,8 @@ function DomainDetailContent({
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [dnsProvider, setDnsProvider] = useState('');
   const [mailProvider, setMailProvider] = useState('');
+  const [historyPage, setHistoryPage] = useState(1);
+  const [scansPage, setScansPage] = useState(1);
   const [preflightResult, setPreflightResult] = useState<Record<
     string,
     unknown
@@ -98,21 +101,26 @@ function DomainDetailContent({
   }, [domainQuery.data]);
 
   const relatedScansQuery = useQuery({
-    queryKey: ['domain-related-scans', activeOrgId, domainQuery.data?.name],
+    queryKey: [
+      'domain-related-scans',
+      activeOrgId,
+      domainQuery.data?.name,
+      scansPage,
+    ],
     enabled: Boolean(domainQuery.data?.name),
     queryFn: () =>
-      apiRequest<{
-        items: Array<{
+      apiRequest<
+        PaginatedResponse<{
           scanId: string;
           status: string;
           scoreTotal: number | null;
           grade: string | null;
           createdAt: string;
-        }>;
-      }>(
+        }>
+      >(
         `/scans?organisationId=${activeOrgId}&domain=${encodeURIComponent(
           domainQuery.data?.name ?? '',
-        )}&limit=10`,
+        )}&page=${scansPage}&limit=10`,
       ),
   });
 
@@ -125,10 +133,10 @@ function DomainDetailContent({
   });
 
   const historyQuery = useQuery({
-    queryKey: ['monitoring-history', activeOrgId, domainId],
+    queryKey: ['monitoring-history', activeOrgId, domainId, historyPage],
     queryFn: () =>
-      apiRequest<MonitoringHistoryItem[]>(
-        `/organisations/${activeOrgId}/domains/${domainId}/monitoring/history`,
+      apiRequest<PaginatedResponse<MonitoringHistoryItem>>(
+        `/organisations/${activeOrgId}/domains/${domainId}/monitoring/history?page=${historyPage}&limit=20`,
       ),
   });
 
@@ -237,7 +245,7 @@ function DomainDetailContent({
 
   const dom = domainQuery.data;
   const mon = monitoringQuery.data;
-  const history = historyQuery.data ?? [];
+  const history = historyQuery.data?.items ?? [];
 
   const copyValue = (key: string, val: string) => {
     void navigator.clipboard.writeText(val);
@@ -577,6 +585,13 @@ function DomainDetailContent({
             ))}
           </div>
         )}
+        <Pagination
+          page={historyPage}
+          limit={historyQuery.data?.limit ?? 20}
+          total={historyQuery.data?.total ?? 0}
+          onPageChange={setHistoryPage}
+          isLoading={historyQuery.isFetching}
+        />
       </Card>
 
       {/* Related Claimed Scans */}
@@ -630,6 +645,13 @@ function DomainDetailContent({
             ))}
           </div>
         )}
+        <Pagination
+          page={scansPage}
+          limit={relatedScansQuery.data?.limit ?? 10}
+          total={relatedScansQuery.data?.total ?? 0}
+          onPageChange={setScansPage}
+          isLoading={relatedScansQuery.isFetching}
+        />
       </Card>
     </div>
   );

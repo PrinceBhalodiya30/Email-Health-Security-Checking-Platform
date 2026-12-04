@@ -18,6 +18,7 @@ import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Pagination, PaginatedResponse } from '@/components/ui/pagination';
 import { fetchPublicScanStatus } from '@/features/scanner/api/public-scan.api';
 import { useCreateOrgScanMutation } from '@/features/scanner/hooks/use-public-scan';
 import { apiRequest } from '@/lib/api/client';
@@ -146,7 +147,9 @@ function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: strin
   const domainsQuery = useQuery({
     queryKey: ['domains', activeOrgId],
     queryFn: () =>
-      apiRequest<ManagedDomainSummary[]>(`/organisations/${activeOrgId}/domains`),
+      apiRequest<PaginatedResponse<ManagedDomainSummary>>(
+        `/organisations/${activeOrgId}/domains?page=1&limit=100`,
+      ),
   });
 
   const alertsQuery = useQuery({
@@ -206,7 +209,7 @@ function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: strin
   });
 
   const scans = scansQuery.data?.items ?? [];
-  const domains = domainsQuery.data ?? [];
+  const domains = domainsQuery.data?.items ?? [];
   const verifiedDomains = domains.filter((d) => d.isVerified).length;
   const scoredScans = scans.filter((s) => typeof s.scoreTotal === 'number');
   const avgScore =
@@ -291,7 +294,7 @@ function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: strin
             Managed Domains
           </p>
           <p className="mt-2 text-[28px] font-bold text-on-surface">
-            {domains.length}
+            {domainsQuery.data?.total ?? 0}
           </p>
           <p className="mt-1 text-[12px] text-on-surface-subtle">
             {verifiedDomains} DNS-verified
@@ -449,43 +452,12 @@ function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: strin
               </div>
             )}
 
-            {unclaimedTotalPages > 1 && (
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle pt-3 text-[12px] text-on-surface-muted">
-                <span>
-                  Showing {startIdx + 1}–
-                  {Math.min(
-                    startIdx + UNCLAIMED_PAGE_SIZE,
-                    pendingBrowserScans.length,
-                  )}{' '}
-                  of {pendingBrowserScans.length} (Page {safeUnclaimedPage} of{' '}
-                  {unclaimedTotalPages})
-                </span>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={safeUnclaimedPage <= 1}
-                    onClick={() =>
-                      setUnclaimedPage((p) => Math.max(1, p - 1))
-                    }
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={safeUnclaimedPage >= unclaimedTotalPages}
-                    onClick={() =>
-                      setUnclaimedPage((p) =>
-                        Math.min(unclaimedTotalPages, p + 1),
-                      )
-                    }
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
-            )}
+            <Pagination
+              page={safeUnclaimedPage}
+              limit={UNCLAIMED_PAGE_SIZE}
+              total={pendingBrowserScans.length}
+              onPageChange={setUnclaimedPage}
+            />
           </Card>
         );
       })()}
@@ -650,56 +622,18 @@ function DashboardOverviewContent({ activeOrgId }: Readonly<{ activeOrgId: strin
           </table>
         </div>
 
-        {(scansQuery.data?.total ?? 0) > 0 && (() => {
-          const total = scansQuery.data?.total ?? 0;
-          const totalPages = Math.max(1, Math.ceil(total / pageSize));
-          const rangeStart = (page - 1) * pageSize + 1;
-          const rangeEnd = Math.min(page * pageSize, total);
-          return (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-outline-subtle px-5 py-3 text-[13px]">
-              <span className="text-on-surface-muted">
-                Showing {rangeStart}–{rangeEnd} of {total} (Page {page} of{' '}
-                {totalPages})
-              </span>
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="flex items-center gap-1.5 text-[12px] text-on-surface-muted">
-                  <span>Per page</span>
-                  <select
-                    aria-label="Scans per page"
-                    value={pageSize}
-                    onChange={(e) => {
-                      setPageSize(Number(e.target.value));
-                      setPage(1);
-                    }}
-                    className="h-8 rounded-md border border-outline bg-surface px-2 text-[12px] text-on-surface focus:border-primary focus:outline-none"
-                  >
-                    <option value={10}>10</option>
-                    <option value={20}>20</option>
-                    <option value={50}>50</option>
-                  </select>
-                </label>
-                <div className="flex gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={page <= 1 || scansQuery.isFetching}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={page >= totalPages || scansQuery.isFetching}
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
-            </div>
-          );
-        })()}
+        <Pagination
+          page={page}
+          limit={pageSize}
+          total={scansQuery.data?.total ?? 0}
+          onPageChange={setPage}
+          onPageSizeChange={(l) => {
+            setPageSize(l);
+            setPage(1);
+          }}
+          pageSizeOptions={[10, 20, 50]}
+          isLoading={scansQuery.isFetching}
+        />
       </Card>
     </div>
   );

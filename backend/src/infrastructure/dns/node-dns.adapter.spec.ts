@@ -59,4 +59,26 @@ describe('NodeDnsAdapter transient retry', () => {
     });
     expect(mockResolveNs).toHaveBeenCalledTimes(1);
   });
+
+  it('maps EREFUSED to REFUSED and retries it as a transient error', async () => {
+    const adapter = new NodeDnsAdapter(fastConfig);
+    const err = Object.assign(new Error('REFUSED'), { code: 'EREFUSED' });
+    const mockResolveMx = dns.resolveMx as jest.Mock;
+    mockResolveMx
+      .mockRejectedValueOnce(err)
+      .mockRejectedValueOnce(err)
+      .mockResolvedValueOnce([{ exchange: 'mx.example.com', priority: 10 }]);
+
+    await expect(adapter.resolveMx('refused.example')).resolves.toEqual([
+      { exchange: 'mx.example.com', priority: 10 },
+    ]);
+    expect(mockResolveMx).toHaveBeenCalledTimes(3);
+
+    mockResolveMx.mockRejectedValue(err);
+    await expect(adapter.resolveMx('persistent.example')).rejects.toMatchObject(
+      {
+        code: 'REFUSED',
+      },
+    );
+  });
 });

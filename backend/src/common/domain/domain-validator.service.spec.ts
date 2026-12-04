@@ -87,4 +87,30 @@ describe('DomainValidatorService', () => {
       );
     }
   });
+
+  it('rejects a name that is itself a public suffix', () => {
+    for (const host of ['co.uk', 'uk', 'com']) {
+      expect(() => validator.validateAndNormalize(host)).toThrow(
+        InvalidDomainError,
+      );
+    }
+  });
+
+  it('accepts a name under a private suffix (github.io) because only the ICANN section counts', () => {
+    expect(validator.validateAndNormalize('foo.github.io')).toBe(
+      'foo.github.io',
+    );
+  });
+
+  it('rejects domains whose TLD is not a recognised public suffix', () => {
+    for (const host of [
+      'example.zzz',
+      'test.notatld',
+      'shop.example.invalidtld',
+    ]) {
+      expect(() => validator.validateAndNormalize(host)).toThrow(
+        InvalidDomainError,
+      );
+    }
+  });
 });

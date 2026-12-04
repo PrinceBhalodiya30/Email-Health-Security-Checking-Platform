@@ -77,7 +77,7 @@ export const DIAGNOSTIC_CHECKS: CheckMetadata[] = [
     recordHint: 'DNSBL',
     category: 'DELIVERY',
     description:
-      "Checks whether your mail servers' and direct SPF sending addresses are on public spam blocklists, which can send email to spam.",
+      "Checks up to 3 of your mail servers' IPv4 addresses and up to 5 addresses written directly in your SPF record against the public spam blocklists we use. IPv6 is not checked.",
   },
   {
     checkType: 'LOOKALIKE_DOMAINS',

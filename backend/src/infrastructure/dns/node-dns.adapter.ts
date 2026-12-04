@@ -285,6 +285,7 @@ export class NodeDnsAdapter implements DnsResolver {
         error instanceof DnsLookupError &&
         (error.code === 'TIMEOUT' ||
           error.code === 'SERVFAIL' ||
+          error.code === 'REFUSED' ||
           error.code === 'UNKNOWN');
       if (!isTransient || attempt >= maxRetries) {
         throw error;
@@ -338,8 +339,10 @@ export class NodeDnsAdapter implements DnsResolver {
       mapped = 'NXDOMAIN';
     } else if (code === 'ENODATA') {
       mapped = 'NODATA';
-    } else if (code === 'ESERVFAIL' || code === 'EREFUSED') {
+    } else if (code === 'ESERVFAIL') {
       mapped = 'SERVFAIL';
+    } else if (code === 'EREFUSED') {
+      mapped = 'REFUSED';
     } else if (code === 'ETIMEOUT') {
       mapped = 'TIMEOUT';
     } else if (code === 'EBADRESP' || code === 'EBADQUERY') {

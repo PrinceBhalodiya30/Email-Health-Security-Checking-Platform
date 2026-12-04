@@ -183,6 +183,36 @@ function mapMxEvidence(ev: Record<string, unknown>): LabelledEvidenceRow[] {
   if (provider) rows.push({ label: 'Mail provider', value: provider });
   const nullMx = asBoolText(ev.nullMx);
   if (nullMx) rows.push({ label: 'Null MX', value: nullMx });
+  const implicitMxCandidates = asStringList(ev.implicitMxCandidates);
+  if (implicitMxCandidates.length > 0) {
+    rows.push({
+      label: 'Implicit MX candidates',
+      value: implicitMxCandidates.join(', '),
+      monospace: true,
+    });
+  }
+  const implicitMxNote = asString(ev.implicitMxNote);
+  if (implicitMxNote) {
+    rows.push({ label: 'MX fallback note', value: implicitMxNote });
+  }
+  const cnameTargets = asStringList(ev.cnameTargets);
+  if (cnameTargets.length > 0) {
+    rows.push({
+      label: 'MX names pointing to CNAMEs',
+      value: cnameTargets.join(', '),
+      monospace: true,
+      highlight: 'warn',
+    });
+  }
+  const privateMxTargets = asStringList(ev.privateMxTargets);
+  if (privateMxTargets.length > 0) {
+    rows.push({
+      label: 'MX names with private addresses',
+      value: privateMxTargets.join(', '),
+      monospace: true,
+      highlight: 'warn',
+    });
+  }
   return rows;
 }
 
@@ -265,28 +295,126 @@ function mapSpfEvidence(ev: Record<string, unknown>): LabelledEvidenceRow[] {
 function mapDkimEvidence(ev: Record<string, unknown>): LabelledEvidenceRow[] {
   const rows: LabelledEvidenceRow[] = [];
   const foundList = Array.isArray(ev.foundSelectors) ? ev.foundSelectors : [];
-  const names: string[] = [];
-  const validStates: boolean[] = [];
+  const selectors: Array<{
+    selector: string;
+    validKey: boolean;
+    keyType: string | null;
+    keyBits: number | null;
+    flags: string | null;
+    revoked: boolean;
+    keyNote: string | null;
+  }> = [];
 
   for (const item of foundList) {
     if (!item || typeof item !== 'object') continue;
-    const obj = item as { selector?: unknown; validKey?: unknown };
-    const sel = asString(obj.selector);
-    if (sel) names.push(sel);
-    if (typeof obj.validKey === 'boolean') validStates.push(obj.validKey);
+    const obj = item as {
+      selector?: unknown;
+      validKey?: unknown;
+      keyType?: unknown;
+      keyBits?: unknown;
+      flags?: unknown;
+      revoked?: unknown;
+      keyNote?: unknown;
+    };
+    selectors.push({
+      selector: asString(obj.selector) ?? '',
+      validKey: obj.validKey === true,
+      keyType: asString(obj.keyType),
+      keyBits: typeof obj.keyBits === 'number' ? obj.keyBits : null,
+      flags: asString(obj.flags),
+      revoked: obj.revoked === true,
+      keyNote: asString(obj.keyNote),
+    });
   }
 
-  if (names.length > 0) {
+  const validSelectors = selectors.filter(
+    (item) => item.validKey && !item.revoked,
+  );
+  const revokedSelectors = selectors.filter((item) => item.revoked);
+
+  if (
+    ev.intentionalNoEmailDomain === true &&
+    foundList.length > 0 &&
+    selectors.length === foundList.length &&
+    revokedSelectors.length === selectors.length
+  ) {
+    return [
+      {
+        label: '',
+        value:
+          'This domain publishes empty DKIM keys, which is correct for a domain that sends no email.',
+      },
+    ];
+  }
+
+  for (const item of validSelectors) {
+    if (item.keyType) {
+      rows.push({
+        label: 'Key type',
+        value: item.keyType,
+        monospace: true,
+      });
+    }
+    if (item.keyBits !== null) {
+      rows.push({
+        label: 'Key size',
+        value: `${item.keyBits} bits`,
+      });
+    }
+    if (item.flags) {
+      rows.push({
+        label: 'Key flags',
+        value: item.flags,
+        monospace: true,
+      });
+    }
+  }
+
+  for (const item of selectors) {
+    if (!item.revoked && item.keyNote && item.keyBits !== 1024) {
+      rows.push({
+        label: 'Key note',
+        value: item.selector
+          ? `${item.selector}: ${item.keyNote}`
+          : item.keyNote,
+        highlight: 'warn',
+      });
+    }
+  }
+
+  const foundNames = validSelectors.map((item) =>
+    item.keyBits === null
+      ? item.selector
+      : `${item.selector} - ${item.keyBits}-bit`,
+  );
+  if (foundNames.length > 0) {
     rows.push({
       label: 'Selectors found',
-      value: names.join(', '),
+      value: foundNames.join(', '),
       monospace: true,
     });
   }
-  if (validStates.length > 0) {
+  if (revokedSelectors.length > 0) {
+    rows.push({
+      label: 'Revoked (empty key)',
+      value: revokedSelectors
+        .map((item) => item.selector)
+        .filter(Boolean)
+        .join(', '),
+      highlight: 'warn',
+    });
+  }
+  if (selectors.length > 0) {
     rows.push({
       label: 'Key valid',
-      value: validStates.every(Boolean) ? 'Yes' : 'No',
+      value: validSelectors.length > 0 ? 'Yes' : 'No',
+    });
+  }
+  if (selectors.some((item) => item.keyBits === 1024)) {
+    rows.push({
+      label: 'Key advisory',
+      value: '2048-bit keys are recommended',
+      highlight: 'warn',
     });
   }
   const tried = asStringList(ev.checkedSelectors);
@@ -318,6 +446,53 @@ function mapDmarcEvidence(ev: Record<string, unknown>): LabelledEvidenceRow[] {
   const enforced = asBoolText(ev.enforced);
   if (enforced) {
     rows.push({ label: 'Enforced', value: enforced });
+  }
+  // Item 1: when the policy was found at the registrable (main) domain while
+  // scanning a subdomain, say so plainly (RFC 7489 §6.6.3 policy discovery).
+  const queriedName = asString(ev.queriedName);
+  if (ev.fallbackUsed === true && queriedName) {
+    rows.push({
+      label: 'Policy found at',
+      value: queriedName,
+      monospace: true,
+    });
+    if (asString(ev.policySource) === 'sp') {
+      rows.push({
+        label: 'Policy used',
+        value: 'the subdomain policy (sp) from the main domain',
+      });
+    }
+  }
+  if (ev.pctTagIgnored === true) {
+    rows.push({
+      label: 'Percentage tag',
+      value: 'ignored under RFC 9989',
+    });
+  }
+  if (Array.isArray(ev.reportingAuthorisation)) {
+    for (const item of ev.reportingAuthorisation) {
+      if (!item || typeof item !== 'object') continue;
+      const auth = item as {
+        externalDomain?: unknown;
+        authorised?: unknown;
+        lookupError?: unknown;
+        note?: unknown;
+      };
+      const externalDomain = asString(auth.externalDomain);
+      if (!externalDomain) continue;
+      rows.push({
+        label: `Report authorisation: ${externalDomain}`,
+        value:
+          asString(auth.note) ??
+          (auth.authorised === true
+            ? 'Authorised'
+            : auth.lookupError === true
+              ? 'Could not be checked'
+              : 'Not authorised'),
+        monospace: false,
+        highlight: auth.lookupError === true ? 'warn' : undefined,
+      });
+    }
   }
   return rows;
 }
@@ -368,6 +543,18 @@ function mapMtaStsEvidence(ev: Record<string, unknown>): LabelledEvidenceRow[] {
   const fetched = asBoolText(ev.policyFetched);
   if (fetched) rows.push({ label: 'Policy fetched', value: fetched });
   appendMtaStsPolicyRows(ev.policy, rows);
+  const mismatched = asStringList(ev.mismatchedMxHosts);
+  if (mismatched.length > 0) {
+    rows.push({
+      label: 'MX mismatch',
+      value: 'Your policy lists different mail servers from your real ones.',
+      highlight: 'warn',
+    });
+  }
+  const contentType = asString(ev.contentType);
+  if (contentType) {
+    rows.push({ label: 'Policy content type', value: contentType });
+  }
   return rows;
 }
 
@@ -420,6 +607,34 @@ function mapCaaEvidence(ev: Record<string, unknown>): LabelledEvidenceRow[] {
       copyValue: joined,
     });
   }
+  if (ev.noIssuance === true) {
+    rows.push({
+      label: 'Certificate issuance',
+      value: 'No certificate authority is allowed to issue certificates',
+    });
+  }
+  if (ev.iodefOnly === true) {
+    rows.push({
+      label: 'CAA scope',
+      value: 'iodef reporting only; no certificate issuance restriction',
+    });
+  }
+  const issueWildValues = asStringList(ev.issueWildValues);
+  if (issueWildValues.length > 0) {
+    rows.push({
+      label: 'Wildcard issuance',
+      value: issueWildValues.join(', '),
+      monospace: true,
+    });
+  }
+  const criticalUnknownTags = asStringList(ev.criticalUnknownTags);
+  if (criticalUnknownTags.length > 0) {
+    rows.push({
+      label: 'Critical unknown CAA tags',
+      value: criticalUnknownTags.join(', '),
+      highlight: 'warn',
+    });
+  }
   return rows;
 }
 
@@ -427,6 +642,12 @@ function formatBlocklistStatus(status: unknown): {
   text: string;
   highlight?: 'error' | 'warn';
 } {
+  if (status === 'ABUSE_LISTED') {
+    return { text: 'Abuse listing', highlight: 'error' };
+  }
+  if (status === 'POLICY_LISTED') {
+    return { text: 'Policy listing (PBL)', highlight: 'warn' };
+  }
   if (status === 'LISTED') {
     return { text: 'LISTED', highlight: 'error' };
   }
@@ -510,6 +731,14 @@ function mapBlocklistsEvidence(
       value: String(ev.unavailableCount),
     });
   }
+  const policyNote = asString(ev.policyNote);
+  if (policyNote) {
+    rows.push({
+      label: 'Address policy',
+      value: policyNote,
+      highlight: 'warn',
+    });
+  }
 
   return rows;
 }
@@ -577,18 +806,53 @@ function mapLookalikeEvidence(
   return rows;
 }
 
+function mapSuspectedDanglingRow(item: unknown): LabelledEvidenceRow | null {
+  if (!item || typeof item !== 'object') return null;
+  const d = item as {
+    subdomain?: unknown;
+    cnameTarget?: unknown;
+    serviceHint?: unknown;
+  };
+  const sub = asString(d.subdomain);
+  const target = asString(d.cnameTarget);
+  if (!sub || !target) return null;
+  const hint = asString(d.serviceHint);
+  return {
+    label: sub,
+    value: hint ? `${target} (${hint})` : target,
+    monospace: true,
+  };
+}
+
 function mapForgottenServicesEvidence(
   ev: Record<string, unknown>,
 ): LabelledEvidenceRow[] {
   const rows: LabelledEvidenceRow[] = [];
+  const discovered = asStringList(ev.discoveredSubdomains);
+  const checkedCount =
+    typeof ev.checkedCount === 'number' ? ev.checkedCount : null;
   const subs = asStringList(ev.checkedSubdomains);
-  if (subs.length > 0) {
+
+  if (checkedCount !== null || Array.isArray(ev.discoveredSubdomains)) {
+    if (checkedCount !== null) {
+      rows.push({
+        label: 'Subdomains checked',
+        value: `${checkedCount} subdomains`,
+      });
+    }
+    rows.push({
+      label: 'Real subdomains found',
+      value: discovered.length > 0 ? discovered.join(', ') : 'None found',
+      monospace: discovered.length > 0,
+    });
+  } else if (subs.length > 0) {
     rows.push({
       label: 'Subdomains checked',
       value: subs.join(', '),
       monospace: true,
     });
   }
+
   if (Array.isArray(ev.suspectedDangling)) {
     rows.push({
       label: 'Suspected problems',
@@ -597,6 +861,10 @@ function mapForgottenServicesEvidence(
           ? 'None'
           : String(ev.suspectedDangling.length),
     });
+    for (const item of ev.suspectedDangling.slice(0, 6)) {
+      const row = mapSuspectedDanglingRow(item);
+      if (row) rows.push(row);
+    }
   }
   return rows;
 }
@@ -605,6 +873,16 @@ function mapDomainExpiryEvidence(
   ev: Record<string, unknown>,
 ): LabelledEvidenceRow[] {
   const rows: LabelledEvidenceRow[] = [];
+  const source = asString(ev.source);
+  if (source) {
+    rows.push({
+      label: 'Expiry source',
+      value:
+        source === 'rdap.org fallback'
+          ? 'rdap.org fallback (used because the registry lookup was unavailable)'
+          : 'Registry RDAP',
+    });
+  }
   const expiresOn = asString(ev.expiresAt ?? ev.expiryDate);
   if (expiresOn) {
     rows.push({
@@ -617,6 +895,10 @@ function mapDomainExpiryEvidence(
   }
   const registrar = asString(ev.registrar);
   if (registrar) rows.push({ label: 'Registrar', value: registrar });
+  const observedAt = asString(ev.observedAt);
+  if (observedAt) {
+    rows.push({ label: 'Checked at', value: formatUkDateTime(observedAt) });
+  }
   return rows;
 }
 

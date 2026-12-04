@@ -148,12 +148,32 @@ export class ConfigurableBlocklistProvider implements BlocklistProvider {
       const listed = answers.some(
         (a) => a.startsWith('127.0.0.') && !a.startsWith('127.255.255.'),
       );
+      const isPbl = answers.some(
+        (a) =>
+          provider.includes('spamhaus') &&
+          (a === '127.0.0.10' || a === '127.0.0.11'),
+      );
+      const abuseListed = answers.some(
+        (a) =>
+          a.startsWith('127.0.0.') &&
+          !a.startsWith('127.255.255.') &&
+          !(
+            provider.includes('spamhaus') &&
+            (a === '127.0.0.10' || a === '127.0.0.11')
+          ),
+      );
       return {
         provider,
         target: ip,
-        status: listed ? 'LISTED' : 'NOT_LISTED',
+        status: abuseListed
+          ? 'ABUSE_LISTED'
+          : isPbl
+            ? 'POLICY_LISTED'
+            : listed
+              ? 'ABUSE_LISTED'
+              : 'NOT_LISTED',
         observedAt: new Date(),
-        detail: listed ? `Returned ${answers.join(', ')}` : null,
+        detail: isPbl || abuseListed ? `Returned ${answers.join(', ')}` : null,
       };
     } catch (error) {
       if (isDnsNotFoundError(error)) {

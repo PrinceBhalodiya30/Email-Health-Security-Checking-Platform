@@ -133,6 +133,33 @@ describe('Public Scans Use Cases', () => {
     expect(JSON.stringify(queueCall)).not.toContain(result.accessToken);
   });
 
+  it('scans the registrable domain but returns the domain the user entered', async () => {
+    const { repo, createAnonymousScan } = makeRepo();
+    const enqueueScan = jest
+      .fn<Promise<void>, [unknown]>()
+      .mockResolvedValue(undefined);
+    const queue: PublicScanQueuePort = { enqueueScan };
+    const useCase = new CreatePublicScanUseCase(
+      new DomainValidatorService(),
+      makeRateLimit(true),
+      configService,
+      captchaVerifier,
+      repo,
+      queue,
+    );
+
+    const result = await useCase.execute({
+      domain: 'www.shop.next.co.uk',
+      clientIp: '203.0.113.10',
+    });
+
+    expect(createAnonymousScan.mock.calls[0][0].normalizedDomain).toBe(
+      'next.co.uk',
+    );
+    expect(result.domain).toBe('next.co.uk');
+    expect(result.enteredDomain).toBe('www.shop.next.co.uk');
+  });
+
   it('marks scan FAILED when queue submission fails', async () => {
     const { repo, markFailed } = makeRepo();
     const queue: PublicScanQueuePort = {

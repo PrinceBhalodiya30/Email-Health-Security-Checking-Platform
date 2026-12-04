@@ -1,5 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  labelsAbove,
+  registrableDomain,
+} from '../../../../common/domain/registrable-domain';
+import {
   DNS_RESOLVER,
   DnsResolver,
 } from '../../../../infrastructure/dns/dns-resolver.interface';
@@ -60,6 +64,33 @@ export class CaaChecker implements DomainChecker {
       const inheritedNote = lookup.inheritedFrom
         ? ` (inherited from ${lookup.inheritedFrom})`
         : '';
+      const noIssuanceRecords = records.filter((r) => r.issue?.trim() === ';');
+      const iodefOnly =
+        records.length > 0 &&
+        records.every(
+          (r) =>
+            typeof r.iodef === 'string' &&
+            r.issue === undefined &&
+            r.issuewild === undefined &&
+            r.tag !== 'issue',
+        );
+      const issueWildValues = records
+        .map((r) => r.issuewild)
+        .filter((v): v is string => typeof v === 'string');
+      const criticalUnknownTags = records
+        .filter(
+          (r) =>
+            r.critical === 128 &&
+            r.tag !== undefined &&
+            !['issue', 'issuewild', 'iodef'].includes(r.tag.toLowerCase()),
+        )
+        .map((r) => r.tag as string);
+      const plainExplanation =
+        noIssuanceRecords.length > 0
+          ? 'No certificate authority is allowed to issue certificates.'
+          : iodefOnly
+            ? 'CAA contains iodef reporting only, with no certificate issuance restriction.'
+            : `Found ${records.length} CAA record(s)${inheritedNote} specifying authorised certificate issuer policies.`;
 
       return {
         checkType: this.checkType,
@@ -72,10 +103,14 @@ export class CaaChecker implements DomainChecker {
           records,
           issuers,
           inheritedFrom: lookup.inheritedFrom,
+          noIssuance: noIssuanceRecords.length > 0,
+          iodefOnly,
+          issueWildValues,
+          criticalUnknownTags,
         },
         source: 'dns-caa',
         observedAt,
-        explanation: `Found ${records.length} CAA record(s)${inheritedNote} specifying authorised certificate issuer policies.`,
+        explanation: plainExplanation,
         recommendationCode: null,
         errorReason: null,
         checkerVersion: DOMAIN_CHECKER_VERSION,
@@ -150,12 +185,16 @@ export class CaaChecker implements DomainChecker {
       }
     }
 
-    const parts = domain.split('.');
-    if (parts.length <= 2 || depth >= 3) {
+    const registrable = registrableDomain(domain);
+    if (!registrable) {
+      return { records: [], inheritedFrom: null };
+    }
+    const above = labelsAbove(domain);
+    if (above === null || depth >= above) {
       return { records: [], inheritedFrom: null };
     }
 
-    const parent = parts.slice(1).join('.');
+    const parent = domain.split('.').slice(1).join('.');
     return this.resolveCaaWithInheritance(parent, depth + 1);
   }
 }

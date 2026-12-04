@@ -548,4 +548,324 @@ describe('mapCheckEvidence contract tests (real scan fixtures + edge cases)', ()
       ]),
     );
   });
+
+  it('renders real discovered subdomains and suspected dangling details without dumping static probes', () => {
+    const cleanRows = mapCheckEvidence('FORGOTTEN_SERVICES', {
+      checkedCount: 18,
+      discoveredSubdomains: ['checkout.myshop.co.uk', 'account.myshop.co.uk'],
+      suspectedDangling: [],
+    });
+    expect(cleanRows).toEqual([
+      { label: 'Subdomains checked', value: '18 subdomains' },
+      {
+        label: 'Real subdomains found',
+        value: 'checkout.myshop.co.uk, account.myshop.co.uk',
+        monospace: true,
+      },
+      { label: 'Suspected problems', value: 'None' },
+    ]);
+
+    const issueRows = mapCheckEvidence('FORGOTTEN_SERVICES', {
+      checkedCount: 15,
+      discoveredSubdomains: ['old.myshop.co.uk'],
+      suspectedDangling: [
+        {
+          subdomain: 'old.myshop.co.uk',
+          cnameTarget: 'old-app.herokuapp.com',
+          serviceHint: 'Heroku',
+        },
+      ],
+    });
+    expect(issueRows).toEqual(
+      expect.arrayContaining([
+        { label: 'Suspected problems', value: '1' },
+        {
+          label: 'old.myshop.co.uk',
+          value: 'old-app.herokuapp.com (Heroku)',
+          monospace: true,
+        },
+      ]),
+    );
+  });
+
+  it('shows where a DMARC policy was found when it came from the main domain (item 1)', () => {
+    const fallbackRows = mapCheckEvidence('DMARC', {
+      raw: 'v=DMARC1; p=reject; sp=quarantine',
+      policy: 'quarantine',
+      policySource: 'sp',
+      enforced: true,
+      queriedName: 'next.co.uk',
+      fallbackUsed: true,
+    });
+    expect(fallbackRows).toEqual(
+      expect.arrayContaining([
+        { label: 'Policy found at', value: 'next.co.uk', monospace: true },
+        {
+          label: 'Policy used',
+          value: 'the subdomain policy (sp) from the main domain',
+        },
+      ]),
+    );
+
+    const directRows = mapCheckEvidence('DMARC', {
+      raw: 'v=DMARC1; p=reject',
+      policy: 'reject',
+      policySource: 'p',
+      enforced: true,
+      queriedName: 'next.co.uk',
+      fallbackUsed: true,
+    });
+    expect(directRows).toEqual(
+      expect.arrayContaining([
+        { label: 'Policy found at', value: 'next.co.uk', monospace: true },
+      ]),
+    );
+    expect(directRows?.some((r) => r.label === 'Policy used')).toBe(false);
+  });
+
+  it('maps Stage 2 DKIM, MX, DMARC, and blocklist evidence fields', () => {
+    const dkimRows = mapCheckEvidence('DKIM', {
+      foundSelectors: [
+        {
+          selector: 'google',
+          validKey: true,
+          keyType: 'rsa',
+          keyBits: 2048,
+          flags: 's',
+          revoked: false,
+          keyNote: null,
+        },
+      ],
+    });
+    expect(dkimRows).toEqual(
+      expect.arrayContaining([
+        { label: 'Key type', value: 'rsa', monospace: true },
+        { label: 'Key size', value: '2048 bits' },
+      ]),
+    );
+
+    const mxRows = mapCheckEvidence('MX', {
+      implicitMxCandidates: ['A 93.184.216.34'],
+      implicitMxNote:
+        'No MX record was found. Some mail systems fall back to your website address, but that is unreliable.',
+      cnameTargets: ['mail.example.com'],
+      privateMxTargets: ['internal.example.com'],
+    });
+    expect(mxRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: 'Implicit MX candidates' }),
+        expect.objectContaining({ label: 'MX names pointing to CNAMEs' }),
+        expect.objectContaining({ label: 'MX names with private addresses' }),
+      ]),
+    );
+
+    const dmarcRows = mapCheckEvidence('DMARC', {
+      pctTagIgnored: true,
+      reportingAuthorisation: [
+        {
+          externalDomain: 'ondmarc.com',
+          authorised: false,
+          lookupError: false,
+          note: 'Reports may not be delivered to ondmarc.com',
+        },
+      ],
+    });
+    expect(dmarcRows).toEqual(
+      expect.arrayContaining([
+        { label: 'Percentage tag', value: 'ignored under RFC 9989' },
+        expect.objectContaining({
+          label: 'Report authorisation: ondmarc.com',
+        }),
+      ]),
+    );
+
+    const blocklistRows = mapCheckEvidence('BLOCKLISTS', {
+      policyNote:
+        'This address is in a range that is not supposed to send mail directly. That is normal if you send through a mail provider.',
+      policyListedCount: 1,
+      results: [
+        {
+          provider: 'zen.spamhaus.org',
+          target: '93.184.216.34',
+          status: 'POLICY_LISTED',
+        },
+      ],
+    });
+    expect(blocklistRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: 'Address policy' }),
+        expect.objectContaining({ label: 'zen.spamhaus.org' }),
+      ]),
+    );
+  });
+
+  it('lists only valid DKIM selectors and separates revoked selectors', () => {
+    const rows = mapCheckEvidence('DKIM', {
+      foundSelectors: [
+        {
+          selector: 's1',
+          validKey: true,
+          keyType: 'rsa',
+          keyBits: 2048,
+          revoked: false,
+        },
+        {
+          selector: 'old',
+          validKey: false,
+          keyType: 'rsa',
+          keyBits: null,
+          revoked: true,
+        },
+      ],
+    });
+
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        {
+          label: 'Selectors found',
+          value: 's1 - 2048-bit',
+          monospace: true,
+        },
+        {
+          label: 'Revoked (empty key)',
+          value: 'old',
+          highlight: 'warn',
+        },
+      ]),
+    );
+    expect(rows?.some((row) => row.label === 'Key valid' && row.value === 'Yes'))
+      .toBe(true);
+  });
+
+  it('shows one plain line for an intentional no-email domain with only revoked DKIM keys', () => {
+    const rows = mapCheckEvidence('DKIM', {
+      intentionalNoEmailDomain: true,
+      foundSelectors: [
+        { selector: 'default', validKey: false, revoked: true },
+        { selector: 'google', validKey: false, revoked: true },
+        { selector: 'selector1', validKey: false, revoked: true },
+        { selector: 'selector2', validKey: false, revoked: true },
+        { selector: 'k1', validKey: false, revoked: true },
+        { selector: 's1', validKey: false, revoked: true },
+        { selector: 's2', validKey: false, revoked: true },
+        { selector: 'dkim', validKey: false, revoked: true },
+        { selector: 'mail', validKey: false, revoked: true },
+        { selector: 'zoho', validKey: false, revoked: true },
+      ],
+      checkedSelectors: [
+        'default',
+        'google',
+        'selector1',
+        'selector2',
+        'k1',
+        's1',
+        's2',
+        'dkim',
+        'mail',
+        'zoho',
+      ],
+    });
+
+    expect(rows).toEqual([
+      {
+        label: '',
+        value:
+          'This domain publishes empty DKIM keys, which is correct for a domain that sends no email.',
+      },
+    ]);
+  });
+
+  it('shows the 2048-bit recommendation for 1024-bit DKIM keys', () => {
+    const rows = mapCheckEvidence('DKIM', {
+      foundSelectors: [
+        {
+          selector: 'selector1',
+          validKey: true,
+          keyType: 'rsa',
+          keyBits: 1024,
+          revoked: false,
+          keyNote: 'works, but 2048 bits is recommended',
+        },
+      ],
+    });
+
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        {
+          label: 'Selectors found',
+          value: 'selector1 - 1024-bit',
+          monospace: true,
+        },
+        {
+          label: 'Key advisory',
+          value: '2048-bit keys are recommended',
+          highlight: 'warn',
+        },
+      ]),
+    );
+  });
+
+  it('maps Stage 3 MTA-STS, CAA, dangling fallback, and RDAP source rows', () => {
+    expect(
+      mapCheckEvidence('MTA_STS', {
+        dnsTxt: 'v=STSv1; id=20261204',
+        policyFetched: true,
+        policy: {
+          mode: 'testing',
+          max_age: 86400,
+          mx: ['*.google.com'],
+        },
+        mismatchedMxHosts: ['mx.example.com'],
+        contentType: 'text/plain',
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: 'MX mismatch' }),
+        expect.objectContaining({ label: 'Policy content type' }),
+      ]),
+    );
+
+    expect(
+      mapCheckEvidence('CAA', {
+        records: [{ critical: 0, issue: ';' }],
+        issuers: [],
+        noIssuance: true,
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'Certificate issuance',
+          value: 'No certificate authority is allowed to issue certificates',
+        }),
+      ]),
+    );
+
+    expect(
+      mapCheckEvidence('DOMAIN_EXPIRY', {
+        expiresAt: '2027-05-01T00:00:00.000Z',
+        daysRemaining: 148,
+        source: 'rdap.org fallback',
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'Expiry source',
+          value: expect.stringContaining('rdap.org fallback'),
+        }),
+      ]),
+    );
+  });
+
+  it('shows when the expiry data was checked (item 2)', () => {
+    const rows = mapCheckEvidence('DOMAIN_EXPIRY', {
+      expiresAt: '2027-05-01T00:00:00.000Z',
+      daysRemaining: 148,
+      registrar: 'Example Registrar',
+      observedAt: '2026-12-04T09:30:00.000Z',
+    });
+    const checkedAtRow = rows?.find((r) => r.label === 'Checked at');
+    expect(checkedAtRow).toBeDefined();
+    expect(typeof checkedAtRow?.value).toBe('string');
+    expect(checkedAtRow?.value.length).toBeGreaterThan(0);
+  });
 });

@@ -10,12 +10,14 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { InvalidDomainError } from '../../../common/domain/domain-validator.service';
+import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { AuthenticatedContext } from '../../auth/domain/auth.types';
 import {
   AuthGuard,
@@ -66,8 +68,14 @@ export class DomainsController {
 
   @Get()
   @ApiOperation({ summary: 'List managed domains in an organisation' })
-  async listDomains(@Param('orgId', new ParseUUIDPipe()) orgId: string) {
-    return this.domainsService.listDomains(orgId);
+  async listDomains(
+    @Param('orgId', new ParseUUIDPipe()) orgId: string,
+    @Query() query: PaginationQueryDto,
+  ) {
+    return this.domainsService.listDomains(orgId, {
+      page: query.page,
+      limit: query.limit,
+    });
   }
 
   @Get(':domainId')

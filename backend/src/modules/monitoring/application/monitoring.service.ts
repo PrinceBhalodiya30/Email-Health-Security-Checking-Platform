@@ -193,29 +193,43 @@ export class MonitoringService {
     };
   }
 
-  async getMonitoringHistory(organisationId: string, domainId: string) {
+  async getMonitoringHistory(
+    organisationId: string,
+    domainId: string,
+    { page, limit }: { page: number; limit: number } = { page: 1, limit: 20 },
+  ) {
     const existing = await this.prisma.monitoring_domains.findFirst({
       where: { domain_id: domainId, organisation_id: organisationId },
     });
     if (!existing) {
-      return [];
+      return { items: [], total: 0, page, limit };
     }
 
-    const rows = await this.prisma.monitoring_history.findMany({
-      where: { monitoring_domain_id: existing.id },
-      orderBy: { created_at: 'desc' },
-      take: 30,
-    });
+    const where = { monitoring_domain_id: existing.id };
+    const [rows, total] = await Promise.all([
+      this.prisma.monitoring_history.findMany({
+        where,
+        orderBy: { created_at: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.monitoring_history.count({ where }),
+    ]);
 
-    return rows.map((h) => ({
-      id: h.id,
-      scanId: h.scan_id,
-      score: h.score,
-      grade: h.grade,
-      state: h.state,
-      changes: h.changes,
-      createdAt: h.created_at.toISOString(),
-    }));
+    return {
+      items: rows.map((h) => ({
+        id: h.id,
+        scanId: h.scan_id,
+        score: h.score,
+        grade: h.grade,
+        state: h.state,
+        changes: h.changes,
+        createdAt: h.created_at.toISOString(),
+      })),
+      total,
+      page,
+      limit,
+    };
   }
 
   async enqueueDueMonitoringScans(batchSize = 25): Promise<number> {

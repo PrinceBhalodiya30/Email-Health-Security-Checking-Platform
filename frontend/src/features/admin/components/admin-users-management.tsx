@@ -5,6 +5,7 @@ import { Search } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Pagination } from '@/components/ui/pagination';
 import { AuthUser } from '@/features/auth/use-auth';
 import { apiRequest } from '@/lib/api/client';
 
@@ -168,9 +169,6 @@ export function AdminUsersManagement({
             <option value="USER">USER</option>
           </select>
         </div>
-        <span className="text-[13px] tabular-nums text-on-surface-muted">
-          Showing {users.length} of {totalUsers} user(s)
-        </span>
       </Card>
 
       {/* Users Table */}
@@ -257,31 +255,13 @@ export function AdminUsersManagement({
           </table>
         </div>
 
-        {totalUsers > 20 && (
-          <div className="flex items-center justify-between border-t border-outline-subtle px-6 py-3 text-[13px]">
-            <span className="text-on-surface-muted">
-              Page {page} of {Math.ceil(totalUsers / 20)}
-            </span>
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                Previous
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={page * 20 >= totalUsers}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                Next
-              </Button>
-            </div>
-          </div>
-        )}
+        <Pagination
+          page={page}
+          limit={20}
+          total={totalUsers}
+          onPageChange={setPage}
+          isLoading={usersQuery.isFetching}
+        />
       </Card>
     </>
   );

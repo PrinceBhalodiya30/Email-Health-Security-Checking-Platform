@@ -3,6 +3,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { resolveIpHashSecret } from '../../../config/env.validation';
 import { DomainValidatorService } from '../../../common/domain/domain-validator.service';
+import { registrableDomain } from '../../../common/domain/registrable-domain';
 import {
   CAPTCHA_VERIFIER,
   CaptchaVerifier,
@@ -36,6 +37,7 @@ export interface CreatePublicScanCommand {
 export interface CreatePublicScanResult {
   scanId: string;
   domain: string;
+  enteredDomain?: string;
   status: PublicScanStatus;
   accessToken: string;
   expiresAt: string;
@@ -61,9 +63,12 @@ export class CreatePublicScanUseCase {
   async execute(
     command: CreatePublicScanCommand,
   ): Promise<CreatePublicScanResult> {
-    const normalizedDomain = this.domainValidator.validateAndNormalize(
+    const enteredDomain = this.domainValidator.validateAndNormalize(
       command.domain,
     );
+    // Scan the registrable ("root") domain an administrator actually controls:
+    // "www.shop.next.co.uk" is scanned as "next.co.uk".
+    const normalizedDomain = registrableDomain(enteredDomain) ?? enteredDomain;
 
     const captchaResult = await this.captchaVerifier.verify(
       command.captchaToken,
@@ -175,6 +180,7 @@ export class CreatePublicScanUseCase {
     return {
       scanId: createdScan.id,
       domain: createdScan.normalizedDomain,
+      enteredDomain,
       status: createdScan.status,
       accessToken: rawToken,
       expiresAt: expiresAt.toISOString(),

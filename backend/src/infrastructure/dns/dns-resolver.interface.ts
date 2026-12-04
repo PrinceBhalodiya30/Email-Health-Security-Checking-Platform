@@ -12,10 +12,18 @@ export interface CaaRecordResult {
   iodef?: string;
   contactemail?: string;
   contactphone?: string;
+  tag?: string;
+  value?: string;
 }
 
 export type DnsErrorCode =
-  'NXDOMAIN' | 'NODATA' | 'SERVFAIL' | 'TIMEOUT' | 'MALFORMED' | 'UNKNOWN';
+  | 'NXDOMAIN'
+  | 'NODATA'
+  | 'SERVFAIL'
+  | 'REFUSED'
+  | 'TIMEOUT'
+  | 'MALFORMED'
+  | 'UNKNOWN';
 
 export class DnsLookupError extends Error {
   constructor(

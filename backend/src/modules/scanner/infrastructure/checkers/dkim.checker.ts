@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { createPublicKey } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import {
   DNS_RESOLVER,
@@ -110,7 +111,7 @@ export class DkimChecker implements DomainChecker {
         },
         source: 'dns-txt-dkim',
         observedAt,
-        explanation: `DKIM couldn't be checked: we don't know your selector (tried: ${selectors.join(', ')}).${truncationNote}`,
+        explanation: `We didn't find a DKIM key among the names we tried (tried: ${selectors.join(', ')}).${truncationNote}`,
         recommendationCode: 'VERIFY_DKIM_SELECTOR',
         errorReason:
           'No matching DKIM selector discovered from common selector list',
@@ -120,7 +121,31 @@ export class DkimChecker implements DomainChecker {
     }
 
     const validFound = foundSelectors.filter((f) => f.validKey);
-    const hasRevokedOnly = validFound.length === 0;
+    const invalidFound = foundSelectors.filter(
+      (f) => !f.validKey && !f.revoked,
+    );
+    const revokedFound = foundSelectors.filter((f) => f.revoked);
+    const testingFound = foundSelectors.filter((f) => f.testing);
+    const advisoryNotes = foundSelectors
+      .map((f) => f.keyNote)
+      .filter((note): note is string => Boolean(note));
+    const hasNonWeakInvalid = invalidFound.some(
+      (f) => f.keyType !== 'rsa' || f.keyBits === null || f.keyBits >= 1024,
+    );
+    const hasInvalidOnly = validFound.length === 0 && invalidFound.length > 0;
+    const hasRevokedOnly =
+      validFound.length === 0 &&
+      invalidFound.length === 0 &&
+      revokedFound.length > 0;
+    const hasWarning =
+      testingFound.length > 0 || revokedFound.length > 0 || hasNonWeakInvalid;
+    const logicalStatus: 'PASS' | 'WARNING' | 'FAIL' = hasInvalidOnly
+      ? 'FAIL'
+      : hasWarning && validFound.length === 0
+        ? 'WARNING'
+        : hasWarning
+          ? 'WARNING'
+          : 'PASS';
     const truncationNote = selectorsTruncated
       ? ` (selector list truncated to ${MAX_DKIM_SELECTORS} of ${allCandidateSelectors.length} candidates)`
       : '';
@@ -128,8 +153,13 @@ export class DkimChecker implements DomainChecker {
     return {
       checkType: this.checkType,
       category: 'SECURITY',
-      logicalStatus: hasRevokedOnly ? 'WARNING' : 'PASS',
-      severity: hasRevokedOnly ? 'MEDIUM' : 'LOW',
+      logicalStatus,
+      severity:
+        logicalStatus === 'FAIL'
+          ? 'HIGH'
+          : logicalStatus === 'WARNING'
+            ? 'MEDIUM'
+            : 'LOW',
       observedValue: foundSelectors.map((f) => f.selector).join(', '),
       expectedCondition: 'Valid non-empty DKIM public key (p=...)',
       evidence: {
@@ -141,14 +171,30 @@ export class DkimChecker implements DomainChecker {
         foundSelectors: foundSelectors.map((f) => ({
           selector: f.selector,
           validKey: f.validKey,
+          keyType: f.keyType,
+          keyBits: f.keyBits,
+          flags: f.flags,
+          revoked: f.revoked,
+          hadVersionTag: f.hadVersionTag,
+          testing: f.testing,
+          keyNote: f.keyNote,
         })),
+        keyAdvisories: advisoryNotes,
       },
       source: 'dns-txt-dkim',
       observedAt,
-      explanation: hasRevokedOnly
-        ? `DKIM selector record(s) found, but the public key appears empty/revoked (p=).${truncationNote}`
-        : `Valid DKIM public key record found for selector(s): ${validFound.map((f) => f.selector).join(', ')}.${truncationNote}`,
-      recommendationCode: hasRevokedOnly ? 'ROTATE_DKIM_KEY' : null,
+      explanation: hasInvalidOnly
+        ? `DKIM selector record(s) contain an invalid public key.${truncationNote}`
+        : hasRevokedOnly
+          ? `DKIM selector record(s) found, but the public key appears empty/revoked (p=).${truncationNote}`
+          : testingFound.length > 0
+            ? `DKIM key found, but t=y marks it as in testing mode.${truncationNote}`
+            : `Valid DKIM public key record found for selector(s): ${validFound.map((f) => f.selector).join(', ')}.${truncationNote}`,
+      recommendationCode: hasInvalidOnly
+        ? 'FIX_DKIM_KEY'
+        : hasRevokedOnly
+          ? 'ROTATE_DKIM_KEY'
+          : null,
       errorReason: null,
       checkerVersion: DOMAIN_CHECKER_VERSION,
       dnsRecords,
@@ -158,7 +204,18 @@ export class DkimChecker implements DomainChecker {
   private summarizeSelectorOutcomes(
     selectorOutcomes: Array<{
       dnsRecord: ObservedDnsRecord | null;
-      found: { selector: string; record: string; validKey: boolean } | null;
+      found: {
+        selector: string;
+        record: string;
+        validKey: boolean;
+        keyType: string | null;
+        keyBits: number | null;
+        flags: string | null;
+        revoked: boolean;
+        hadVersionTag: boolean;
+        testing: boolean;
+        keyNote: string | null;
+      } | null;
       transientError: string | null;
     }>,
   ) {
@@ -166,6 +223,13 @@ export class DkimChecker implements DomainChecker {
       selector: string;
       record: string;
       validKey: boolean;
+      keyType: string | null;
+      keyBits: number | null;
+      flags: string | null;
+      revoked: boolean;
+      hadVersionTag: boolean;
+      testing: boolean;
+      keyNote: string | null;
     }> = [];
     const dnsRecords: ObservedDnsRecord[] = [];
     let transientErrorCount = 0;
@@ -192,36 +256,135 @@ export class DkimChecker implements DomainChecker {
     domain: string,
   ): Promise<{
     dnsRecord: ObservedDnsRecord | null;
-    found: { selector: string; record: string; validKey: boolean } | null;
+    found: {
+      selector: string;
+      record: string;
+      validKey: boolean;
+      keyType: string | null;
+      keyBits: number | null;
+      flags: string | null;
+      revoked: boolean;
+      hadVersionTag: boolean;
+      testing: boolean;
+      keyNote: string | null;
+    } | null;
     transientError: string | null;
   }> {
     const fqdn = `${selector}._domainkey.${domain}`;
     try {
       const txtRows = await this.dnsResolver.resolveTxt(fqdn);
-      const joined = txtRows
-        .map((c) => c.join(''))
-        .join(' ')
-        .trim();
+      const txtRecords = txtRows.map((chunks) => chunks.join('').trim());
       const dnsRecord: ObservedDnsRecord = {
         queryName: fqdn,
         recordType: 'TXT',
         rcode: 'NOERROR',
-        answers: [joined],
+        answers: txtRecords,
         queriedAt: new Date(),
       };
 
-      if (joined.length === 0) {
+      if (txtRecords.length === 0) {
         return { dnsRecord, found: null, transientError: null };
       }
 
-      const hasPublicKey = /p=[A-Za-z0-9+/=]+/.test(joined);
-      const revokedKey = /(?:^|;\s*)p=\s*(?:;|$)/.test(joined);
+      const keyRecord = txtRecords
+        .map((record) => ({ record, parsed: this.parseDkimTags(record) }))
+        .find(({ parsed }) =>
+          Object.prototype.hasOwnProperty.call(parsed.tags, 'p'),
+        );
+
+      if (!keyRecord) {
+        return { dnsRecord, found: null, transientError: null };
+      }
+
+      const { record: dkimRecord, parsed } = keyRecord;
+      const tags = parsed.tags;
+      const versionIndex = parsed.entries.findIndex(
+        (entry) => entry.key === 'v',
+      );
+      const version = versionIndex >= 0 ? parsed.entries[versionIndex] : null;
+      const hadVersionTag = version !== null;
+      const versionError =
+        versionIndex > 0
+          ? 'The v= tag must be the first DKIM key tag.'
+          : version && version.value !== 'DKIM1'
+            ? `Unsupported DKIM key version: ${version.value}.`
+            : null;
+      const keyType = (tags.k ?? 'rsa').trim().toLowerCase();
+      const publicKey = (tags.p ?? '').replace(/\s+/g, '');
+      const revoked = versionError === null && publicKey.length === 0;
+      const testing = (tags.t ?? '')
+        .split(':')
+        .some((flag) => flag.trim() === 'y');
+      const flags = tags.t ?? null;
+      let validKey = false;
+      let keyBits: number | null = null;
+      let keyNote: string | null = null;
+
+      if (versionError) {
+        keyNote = versionError;
+      } else if (revoked) {
+        keyNote = 'The public key is revoked.';
+      } else if (keyType === 'rsa') {
+        try {
+          const der = this.decodeStrictBase64(publicKey);
+          if (!der) throw new Error('Invalid base64');
+          let publicKeyObject: ReturnType<typeof createPublicKey>;
+          try {
+            publicKeyObject = createPublicKey({
+              key: der,
+              format: 'der',
+              type: 'spki',
+            });
+          } catch {
+            publicKeyObject = createPublicKey({
+              key: der,
+              format: 'der',
+              type: 'pkcs1',
+            });
+          }
+          const jwk = publicKeyObject.export({ format: 'jwk' });
+          if (!jwk.n) throw new Error('RSA modulus missing');
+          keyBits = this.decodeBase64UrlBitLength(jwk.n);
+          if (keyBits < 1024) {
+            keyNote = `RSA key is ${keyBits} bits; it is too short.`;
+          } else if (keyBits === 1024) {
+            validKey = true;
+            keyNote = 'works, but 2048 bits is recommended';
+          } else {
+            validKey = true;
+          }
+        } catch {
+          keyNote = 'The RSA public key could not be decoded or parsed.';
+        }
+      } else if (keyType === 'ed25519') {
+        const der = this.decodeStrictBase64(publicKey);
+        if (der && der.length === 32) {
+          validKey = true;
+          keyBits = 256;
+        } else {
+          keyNote = 'The Ed25519 public key must decode to 32 bytes.';
+        }
+      } else {
+        keyNote = `Unknown DKIM key type: ${keyType}.`;
+        validKey = true;
+      }
+
       return {
         dnsRecord,
         found: {
           selector,
-          record: joined,
-          validKey: hasPublicKey && !revokedKey,
+          record: dkimRecord,
+          validKey,
+          keyType,
+          keyBits,
+          flags,
+          revoked,
+          hadVersionTag,
+          testing,
+          keyNote:
+            testing && keyNote === null
+              ? 't=y marks this key as in testing mode.'
+              : keyNote,
         },
         transientError: null,
       };
@@ -234,6 +397,55 @@ export class DkimChecker implements DomainChecker {
           : getDnsErrorMessage(error),
       };
     }
+  }
+
+  private parseDkimTags(record: string): {
+    tags: Record<string, string>;
+    entries: Array<{ key: string; value: string }>;
+  } {
+    const tags: Record<string, string> = {};
+    const entries: Array<{ key: string; value: string }> = [];
+    for (const part of record.split(';')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const idx = trimmed.indexOf('=');
+      if (idx <= 0) continue;
+      const key = trimmed.slice(0, idx).trim().toLowerCase();
+      const value = trimmed.slice(idx + 1).trim();
+      entries.push({ key, value });
+      tags[key] = value;
+    }
+    return { tags, entries };
+  }
+
+  private decodeStrictBase64(value: string): Buffer | null {
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(value) || value.length % 4 !== 0) {
+      return null;
+    }
+    const decoded = Buffer.from(value, 'base64');
+    if (
+      decoded.toString('base64').replace(/=+$/, '') !== value.replace(/=+$/, '')
+    ) {
+      return null;
+    }
+    return decoded;
+  }
+
+  private decodeBase64UrlBitLength(value: string): number {
+    const paddingLength = (4 - (value.length % 4)) % 4;
+    const decoded = Buffer.from(
+      value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(paddingLength),
+      'base64',
+    );
+    let firstNonZero = 0;
+    while (firstNonZero < decoded.length && decoded[firstNonZero] === 0) {
+      firstNonZero += 1;
+    }
+    const significant = decoded.subarray(firstNonZero);
+    if (significant.length === 0) return 0;
+    const topBitLength =
+      significant[0].toString(2).length - 1 + (significant.length - 1) * 8;
+    return topBitLength + 1;
   }
 
   private async resolveSpfDerivedSelectors(domain: string): Promise<{

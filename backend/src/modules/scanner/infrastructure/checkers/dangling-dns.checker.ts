@@ -1,9 +1,10 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   DNS_RESOLVER,
   DnsLookupError,
   DnsResolver,
 } from '../../../../infrastructure/dns/dns-resolver.interface';
+import { SafeHttpClientService } from '../../../../infrastructure/security/safe-http-client.service';
 import { DomainChecker } from '../../domain/checker.interface';
 import { CheckerContext, CheckerResult } from '../../domain/scanner.types';
 import {
@@ -11,6 +12,11 @@ import {
   getDnsErrorMessage,
   isDnsNotFoundError,
 } from './checker.constants';
+
+const MAX_CT_SUBDOMAINS = 25;
+const MAX_PROBED_SUBDOMAINS = 30;
+const CT_TIMEOUT_MS = 4000;
+const CT_MAX_RESPONSE_BYTES = 512 * 1024;
 
 const SUBDOMAINS_TO_CHECK = [
   'www',
@@ -62,6 +68,59 @@ function isSameDomainTarget(target: string, rootDomain: string): boolean {
   );
 }
 
+function extractCandidateNames(entry: unknown): string[] {
+  if (!entry || typeof entry !== 'object') {
+    return [];
+  }
+  const record = entry as { name_value?: unknown; common_name?: unknown };
+  const rawNames: string[] = [];
+  if (typeof record.name_value === 'string') {
+    rawNames.push(...record.name_value.split(/\r?\n/));
+  }
+  if (typeof record.common_name === 'string') {
+    rawNames.push(record.common_name);
+  }
+  return rawNames;
+}
+
+function normalizeCtSubdomain(
+  raw: string,
+  normalizedRoot: string,
+): string | null {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^\*\./, '')
+    .replace(/\.$/, '');
+  const isStrictSubdomain =
+    cleaned !== normalizedRoot &&
+    cleaned.endsWith(`.${normalizedRoot}`) &&
+    /^[a-z0-9.-]+$/.test(cleaned) &&
+    !cleaned.includes('..');
+  return isStrictSubdomain ? cleaned : null;
+}
+
+function parseCtSubdomains(body: string, normalizedRoot: string): string[] {
+  const parsed: unknown = JSON.parse(body);
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+
+  const found = new Set<string>();
+  for (const entry of parsed) {
+    for (const raw of extractCandidateNames(entry)) {
+      const subdomain = normalizeCtSubdomain(raw, normalizedRoot);
+      if (subdomain) {
+        found.add(subdomain);
+        if (found.size >= MAX_CT_SUBDOMAINS) {
+          return Array.from(found);
+        }
+      }
+    }
+  }
+  return Array.from(found);
+}
+
 @Injectable()
 export class DanglingDnsChecker implements DomainChecker {
   readonly checkType = 'FORGOTTEN_SERVICES' as const;
@@ -69,19 +128,59 @@ export class DanglingDnsChecker implements DomainChecker {
   constructor(
     @Inject(DNS_RESOLVER)
     private readonly dnsResolver: DnsResolver,
+    @Optional()
+    private readonly httpClient?: SafeHttpClientService,
   ) {}
+
+  private async discoverSubdomainsFromCt(
+    rootDomain: string,
+  ): Promise<{ names: string[]; fallbackUsed: boolean }> {
+    if (!this.httpClient) {
+      return { names: [], fallbackUsed: true };
+    }
+
+    const normalizedRoot = rootDomain.trim().toLowerCase().replace(/\.$/, '');
+    const query = encodeURIComponent(`%.${normalizedRoot}`);
+    const url = `https://crt.sh/?q=${query}&output=json`;
+    try {
+      const response = await this.httpClient.get(url, {
+        allowHttp: false,
+        timeoutMs: CT_TIMEOUT_MS,
+        maxRedirects: 2,
+        maxResponseBytes: CT_MAX_RESPONSE_BYTES,
+        headers: { Accept: 'application/json' },
+      });
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return { names: [], fallbackUsed: true };
+      }
+      const names = parseCtSubdomains(response.body, normalizedRoot);
+      return { names, fallbackUsed: names.length === 0 };
+    } catch {
+      return { names: [], fallbackUsed: true };
+    }
+  }
 
   async execute(context: CheckerContext): Promise<CheckerResult> {
     const observedAt = new Date();
-    const checkedSubdomains = SUBDOMAINS_TO_CHECK.map(
+    const ctDiscovery = await this.discoverSubdomainsFromCt(context.domain);
+    const ctSubdomains = ctDiscovery.names;
+    const standardSubdomains = SUBDOMAINS_TO_CHECK.map(
       (sub) => `${sub}.${context.domain}`,
     );
+    const subdomainsToProbe = Array.from(
+      new Set([...ctSubdomains, ...standardSubdomains]),
+    ).slice(0, MAX_PROBED_SUBDOMAINS);
+
     const perSubdomainResults = await Promise.all(
-      checkedSubdomains.map((fqdn) =>
+      subdomainsToProbe.map((fqdn) =>
         this.findDanglingCnamesForSubdomain(fqdn, context.domain),
       ),
     );
     const suspectedDangling = perSubdomainResults.flatMap((r) => r.findings);
+    const activeCnames = perSubdomainResults.flatMap((r) => r.activeCnames);
+    const discoveredSubdomains = Array.from(
+      new Set([...ctSubdomains, ...activeCnames.map((item) => item.subdomain)]),
+    );
     const transientErrors = perSubdomainResults
       .map((r) => r.error)
       .filter((e): e is string => e !== null);
@@ -94,7 +193,11 @@ export class DanglingDnsChecker implements DomainChecker {
         severity: 'LOW',
         observedValue: null,
         expectedCondition: 'No CNAME records pointing to NXDOMAIN targets',
-        evidence: { checkedSubdomains, error: transientErrors[0] },
+        evidence: {
+          checkedCount: subdomainsToProbe.length,
+          discoveredSubdomains,
+          error: transientErrors[0],
+        },
         source: 'dns-cname-dangling',
         observedAt,
         explanation:
@@ -114,7 +217,10 @@ export class DanglingDnsChecker implements DomainChecker {
         ? 'HIGH'
         : 'LOW';
 
-    let explanation = `Checked ${checkedSubdomains.length} standard subdomains; no dangling CNAME targets detected.`;
+    let explanation =
+      discoveredSubdomains.length > 0
+        ? `Checked ${subdomainsToProbe.length} subdomains (${discoveredSubdomains.length} real subdomain(s) discovered); no dangling CNAME targets were found.`
+        : `Checked ${subdomainsToProbe.length} standard subdomains; no dangling CNAME targets were found.`;
     if (suspectedDangling.length > 0) {
       explanation = hasThirdPartyTakeoverRisk
         ? `Found ${suspectedDangling.length} subdomain CNAME(s) pointing to an external NXDOMAIN target (takeover risk).`
@@ -131,11 +237,19 @@ export class DanglingDnsChecker implements DomainChecker {
           ? suspectedDangling
               .map((s) => `${s.subdomain} -> ${s.cnameTarget}`)
               .join(', ')
-          : 'No dangling CNAMEs detected in standard mail/web subdomains',
+          : `No dangling CNAME targets were found in the sample we checked (${subdomainsToProbe.length} names)`,
       expectedCondition: 'No CNAME records pointing to NXDOMAIN targets',
       evidence: {
-        checkedSubdomains,
+        checkedCount: subdomainsToProbe.length,
+        discoveredSubdomains,
+        activeCnames,
         suspectedDangling,
+        discoverySource: ctSubdomains.length > 0 ? 'ct+standard' : 'standard',
+        ctFallbackUsed: ctDiscovery.fallbackUsed,
+        ctSource: 'crt.sh',
+        ctTimeoutMs: CT_TIMEOUT_MS,
+        limitation:
+          'No HTTP pages of existing services are checked; this is DNS evidence in the sample we checked.',
         note: 'Indicates suspected dangling DNS configuration only; no resource claim or takeover attempt is performed.',
       },
       source: 'dns-cname-dangling',
@@ -153,6 +267,7 @@ export class DanglingDnsChecker implements DomainChecker {
     fqdn: string,
     rootDomain: string,
   ): Promise<{
+    activeCnames: Array<{ subdomain: string; cnameTarget: string }>;
     findings: Array<{
       subdomain: string;
       cnameTarget: string;
@@ -168,10 +283,16 @@ export class DanglingDnsChecker implements DomainChecker {
       cnames = await this.dnsResolver.resolveCname(fqdn);
     } catch (error) {
       return {
+        activeCnames: [],
         findings: [],
         error: isDnsNotFoundError(error) ? null : getDnsErrorMessage(error),
       };
     }
+
+    const activeCnames = cnames.slice(0, 2).map((cnameTarget) => ({
+      subdomain: fqdn,
+      cnameTarget,
+    }));
 
     const checks = await Promise.all(
       cnames.slice(0, 2).map(async (target) => {
@@ -217,6 +338,7 @@ export class DanglingDnsChecker implements DomainChecker {
     );
 
     return {
+      activeCnames,
       findings: checks
         .map((c) => c.finding)
         .filter((item): item is NonNullable<typeof item> => item !== null),
@@ -224,24 +346,71 @@ export class DanglingDnsChecker implements DomainChecker {
     };
   }
 
+  private classifyNxError(err: unknown): {
+    nxdomain: boolean;
+    error: string | null;
+  } {
+    if (err instanceof DnsLookupError && err.code === 'NXDOMAIN') {
+      return { nxdomain: true, error: null };
+    }
+    if (isDnsNotFoundError(err)) {
+      return { nxdomain: false, error: null };
+    }
+    return { nxdomain: false, error: getDnsErrorMessage(err) };
+  }
+
+  private async resolveNextCnameHop(host: string): Promise<{
+    nextTarget: string | null;
+    terminal?: { nxdomain: boolean; error: string | null };
+  }> {
+    try {
+      const cnames = await this.dnsResolver.resolveCname(host);
+      if (cnames.length > 0) {
+        return {
+          nextTarget: cnames[0].trim().toLowerCase().replace(/\.$/, ''),
+        };
+      }
+      return { nextTarget: null };
+    } catch (err) {
+      if (err instanceof DnsLookupError && err.code === 'NODATA') {
+        return { nextTarget: null };
+      }
+      return { nextTarget: null, terminal: this.classifyNxError(err) };
+    }
+  }
+
+  private async checkTerminalARecord(
+    host: string,
+  ): Promise<{ nxdomain: boolean; error: string | null }> {
+    try {
+      await this.dnsResolver.resolveA(host);
+      return { nxdomain: false, error: null };
+    } catch (err) {
+      return this.classifyNxError(err);
+    }
+  }
+
   private async isTargetNxDomain(
     target: string,
   ): Promise<{ nxdomain: boolean; error: string | null }> {
-    try {
-      await this.dnsResolver.resolveA(target);
-      return { nxdomain: false, error: null };
-    } catch (err) {
-      if (
-        err instanceof DnsLookupError &&
-        err.code === 'NXDOMAIN' &&
-        isDnsNotFoundError(err)
-      ) {
-        return { nxdomain: true, error: null };
+    const visited = new Set<string>();
+    let current = target.trim().toLowerCase().replace(/\.$/, '');
+    for (let hop = 0; hop < 8; hop += 1) {
+      if (!current || visited.has(current)) {
+        return { nxdomain: false, error: 'CNAME chain loop detected' };
       }
-      if (isDnsNotFoundError(err)) {
-        return { nxdomain: false, error: null };
+      visited.add(current);
+
+      const cnameStep = await this.resolveNextCnameHop(current);
+      if (cnameStep.terminal) {
+        return cnameStep.terminal;
       }
-      return { nxdomain: false, error: getDnsErrorMessage(err) };
+      if (cnameStep.nextTarget) {
+        current = cnameStep.nextTarget;
+        continue;
+      }
+      return this.checkTerminalARecord(current);
     }
+    return { nxdomain: false, error: 'CNAME chain exceeded 8 hops' };
   }
 }

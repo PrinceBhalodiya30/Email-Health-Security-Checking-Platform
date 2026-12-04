@@ -1,4 +1,5 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { SsrfGuardService } from '../../../../infrastructure/security/ssrf-guard.service';
 import {
   DNS_RESOLVER,
   DnsResolver,
@@ -18,6 +19,8 @@ export class MxChecker implements DomainChecker {
   constructor(
     @Inject(DNS_RESOLVER)
     private readonly dnsResolver: DnsResolver,
+    @Optional()
+    private readonly ssrfGuard?: SsrfGuardService,
   ) {}
 
   async execute(context: CheckerContext): Promise<CheckerResult> {
@@ -27,6 +30,9 @@ export class MxChecker implements DomainChecker {
       const sorted = [...records].sort((a, b) => a.priority - b.priority);
 
       if (sorted.length === 0) {
+        const implicitMxCandidates = await this.findImplicitMxCandidates(
+          context.domain,
+        );
         return {
           checkType: this.checkType,
           category: 'DELIVERY',
@@ -35,10 +41,17 @@ export class MxChecker implements DomainChecker {
           observedValue: null,
           expectedCondition:
             'At least one valid MX record pointing to a mail host',
-          evidence: { records: [] },
+          evidence: {
+            records: [],
+            implicitMxCandidates,
+            implicitMxNote:
+              implicitMxCandidates.length > 0
+                ? 'No MX record was found. Some mail systems fall back to your website address, but that is unreliable.'
+                : null,
+          },
           source: 'dns-mx',
           observedAt,
-          explanation: 'No MX records were found for this domain.',
+          explanation: 'No MX record was found for this name.',
           recommendationCode: 'ADD_MX_RECORDS',
           errorReason: null,
           checkerVersion: DOMAIN_CHECKER_VERSION,
@@ -68,6 +81,8 @@ export class MxChecker implements DomainChecker {
             sorted.slice(0, 3).map(async (r) => ({
               exchange: r.exchange,
               resolves: await this.hostResolves(r.exchange),
+              cnameTargets: await this.findCnameTargets(r.exchange),
+              privateAddresses: await this.findPrivateAddresses(r.exchange),
             })),
           );
       const unresolvableHosts = hostChecks
@@ -75,6 +90,12 @@ export class MxChecker implements DomainChecker {
         .map((h) => h.exchange);
       const allHostsUnresolvable =
         hostChecks.length > 0 && unresolvableHosts.length === hostChecks.length;
+      const cnameTargets = hostChecks
+        .filter((h) => h.cnameTargets.length > 0)
+        .map((h) => h.exchange);
+      const privateMxTargets = hostChecks
+        .filter((h) => h.privateAddresses.length > 0)
+        .map((h) => h.exchange);
 
       const observedValue = sorted
         .map((r) => `${r.priority} ${r.exchange || '.'}`)
@@ -83,20 +104,36 @@ export class MxChecker implements DomainChecker {
       let logicalStatus: 'PASS' | 'WARNING' | 'FAIL' = 'PASS';
       if (allHostsUnresolvable) {
         logicalStatus = 'FAIL';
-      } else if (nullMx || unresolvableHosts.length > 0) {
+      } else if (
+        nullMx ||
+        unresolvableHosts.length > 0 ||
+        cnameTargets.length > 0 ||
+        privateMxTargets.length > 0
+      ) {
         logicalStatus = 'WARNING';
       }
 
       let severity: 'LOW' | 'MEDIUM' | 'HIGH' = 'LOW';
       if (allHostsUnresolvable) {
         severity = 'HIGH';
-      } else if (nullMx || unresolvableHosts.length > 0) {
+      } else if (
+        nullMx ||
+        unresolvableHosts.length > 0 ||
+        cnameTargets.length > 0 ||
+        privateMxTargets.length > 0
+      ) {
         severity = 'MEDIUM';
       }
 
       let explanation = `${sorted.length} MX records found. MX existence confirms routing configuration only, not inbox deliverability.`;
       if (allHostsUnresolvable) {
         explanation = `MX host(s) do not resolve to any A/AAAA address: ${unresolvableHosts.join(', ')}.`;
+      } else if (cnameTargets.length > 0) {
+        explanation =
+          'Your mail server name points to another name, which mail systems may reject.';
+      } else if (privateMxTargets.length > 0) {
+        explanation =
+          'An MX host resolves to a private, loopback, link-local, or reserved address.';
       } else if (unresolvableHosts.length > 0) {
         explanation = `Some MX host(s) failed to resolve (${unresolvableHosts.join(', ')}); mail routing redundancy is degraded.`;
       } else if (nullMx) {
@@ -128,6 +165,8 @@ export class MxChecker implements DomainChecker {
           detectedMailProvider,
           hostChecks,
           unresolvableHosts,
+          cnameTargets,
+          privateMxTargets,
           singleMxResilienceAdvisory: hasSingleMx && !nullMx,
         },
         source: 'dns-mx',
@@ -148,6 +187,9 @@ export class MxChecker implements DomainChecker {
       };
     } catch (error) {
       if (isDnsNotFoundError(error)) {
+        const implicitMxCandidates = await this.findImplicitMxCandidates(
+          context.domain,
+        );
         return {
           checkType: this.checkType,
           category: 'DELIVERY',
@@ -155,10 +197,17 @@ export class MxChecker implements DomainChecker {
           severity: 'HIGH',
           observedValue: null,
           expectedCondition: 'At least one valid MX record',
-          evidence: { records: [] },
+          evidence: {
+            records: [],
+            implicitMxCandidates,
+            implicitMxNote:
+              implicitMxCandidates.length > 0
+                ? 'No MX record was found. Some mail systems fall back to your website address, but that is unreliable.'
+                : null,
+          },
           source: 'dns-mx',
           observedAt,
-          explanation: 'No MX records exist for this domain.',
+          explanation: 'No MX record was found for this name.',
           recommendationCode: 'ADD_MX_RECORDS',
           errorReason: null,
           checkerVersion: DOMAIN_CHECKER_VERSION,
@@ -192,6 +241,52 @@ export class MxChecker implements DomainChecker {
         dnsRecords: [],
       };
     }
+  }
+
+  private async findImplicitMxCandidates(domain: string): Promise<string[]> {
+    const candidates: string[] = [];
+    try {
+      const a = await this.dnsResolver.resolveA(domain);
+      if (a.length > 0) candidates.push(...a.map((ip) => `A ${ip}`));
+    } catch {
+      // No A address
+    }
+    try {
+      const aaaa = await this.dnsResolver.resolveAaaa(domain);
+      if (aaaa.length > 0) candidates.push(...aaaa.map((ip) => `AAAA ${ip}`));
+    } catch {
+      // No AAAA address
+    }
+    return candidates;
+  }
+
+  private async findCnameTargets(exchange: string): Promise<string[]> {
+    if (!exchange || exchange === '.') return [];
+    try {
+      return await this.dnsResolver.resolveCname(exchange);
+    } catch {
+      return [];
+    }
+  }
+
+  private async findPrivateAddresses(exchange: string): Promise<string[]> {
+    if (!this.ssrfGuard || !exchange || exchange === '.') return [];
+    const addresses: string[] = [];
+    const [aResult, aaaaResult] = await Promise.allSettled([
+      this.dnsResolver.resolveA(exchange),
+      this.dnsResolver.resolveAaaa(exchange),
+    ]);
+    if (aResult.status === 'fulfilled') {
+      for (const address of aResult.value) {
+        if (this.ssrfGuard.isBlockedIp(address)) addresses.push(address);
+      }
+    }
+    if (aaaaResult.status === 'fulfilled') {
+      for (const address of aaaaResult.value) {
+        if (this.ssrfGuard.isBlockedIp(address)) addresses.push(address);
+      }
+    }
+    return [...new Set(addresses)];
   }
 
   private detectMailProvider(exchanges: string[]): string | null {

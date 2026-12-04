@@ -1,4 +1,5 @@
 const STORAGE_PREFIX = 'domainpulse:scan-token:';
+const ENTERED_DOMAIN_PREFIX = 'domainpulse:scan-entered-domain:';
 const PENDING_CLAIM_KEY = 'domainpulse:pending-claim-scan';
 const PENDING_INVITE_KEY = 'domainpulse:pending-invite';
 
@@ -25,6 +26,30 @@ export function removeScanToken(scanId: string): void {
   }
   window.localStorage.removeItem(`${STORAGE_PREFIX}${scanId}`);
   window.sessionStorage.removeItem(`${STORAGE_PREFIX}${scanId}`);
+  window.sessionStorage.removeItem(`${ENTERED_DOMAIN_PREFIX}${scanId}`);
+}
+
+/**
+ * Remembers the exact name the visitor typed for a scan, so the report can say
+ * "You entered X. We checked Y." when the scan ran against the registrable
+ * domain. Kept in sessionStorage only: a shared or freshly opened report link
+ * shows no note rather than guessing.
+ */
+export function saveEnteredDomain(scanId: string, enteredDomain: string): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  window.sessionStorage.setItem(
+    `${ENTERED_DOMAIN_PREFIX}${scanId}`,
+    enteredDomain,
+  );
+}
+
+export function getEnteredDomain(scanId: string): string | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  return window.sessionStorage.getItem(`${ENTERED_DOMAIN_PREFIX}${scanId}`);
 }
 
 export function listStoredScanTokens(): Array<{ scanId: string; token: string }> {

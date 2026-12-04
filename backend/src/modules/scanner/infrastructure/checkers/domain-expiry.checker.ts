@@ -7,6 +7,10 @@ import {
 import { CheckerContext, CheckerResult } from '../../domain/scanner.types';
 import { DOMAIN_CHECKER_VERSION } from './checker.constants';
 
+// Plain-language limitation shown with every expiry date we can read from RDAP.
+const DOMAIN_EXPIRY_SOURCE_NOTE =
+  "This is the registry's expiry date. Your registrar may show a different date during a renewal period.";
+
 @Injectable()
 export class DomainExpiryChecker implements DomainChecker {
   readonly checkType = 'DOMAIN_EXPIRY' as const;
@@ -34,8 +38,10 @@ export class DomainExpiryChecker implements DomainChecker {
           'Domain expiry date > 30 days in the future via RDAP',
         evidence: {
           rdapStatus: rdap.status,
+          source: rdap.source,
           registrar: rdap.registrar,
           domainStatus: rdap.domainStatus,
+          observedAt: rdap.observedAt.toISOString(),
         },
         source: rdap.source,
         observedAt: rdap.observedAt,
@@ -61,7 +67,11 @@ export class DomainExpiryChecker implements DomainChecker {
         severity: 'LOW',
         observedValue: null,
         expectedCondition: 'RDAP lookup completes reliably',
-        evidence: { rdapStatus: rdap.status, error: rdap.reason },
+        evidence: {
+          rdapStatus: rdap.status,
+          error: rdap.reason,
+          source: rdap.source,
+        },
         source: rdap.source,
         observedAt: rdap.observedAt,
         explanation: `RDAP lookup failed (${rdap.reason ?? rdap.status}); domain expiry could not be checked.`,
@@ -81,7 +91,7 @@ export class DomainExpiryChecker implements DomainChecker {
         severity: 'LOW',
         observedValue: rdap.expiresAt,
         expectedCondition: 'Valid ISO expiry date from RDAP',
-        evidence: { rawExpiresAt: rdap.expiresAt },
+        evidence: { rawExpiresAt: rdap.expiresAt, source: rdap.source },
         source: rdap.source,
         observedAt: rdap.observedAt,
         explanation: 'RDAP returned an unparseable expiration timestamp.',
@@ -92,6 +102,7 @@ export class DomainExpiryChecker implements DomainChecker {
       };
     }
 
+    // Days remaining are floored: partial final days do not round up.
     const daysRemaining = Math.floor(
       (expiryDate.getTime() - Date.now()) / (24 * 3600 * 1000),
     );
@@ -107,11 +118,13 @@ export class DomainExpiryChecker implements DomainChecker {
         evidence: {
           expiresAt: expiryDate.toISOString(),
           daysRemaining,
+          source: rdap.source,
           registrar: rdap.registrar,
+          observedAt: rdap.observedAt.toISOString(),
         },
         source: rdap.source,
         observedAt: rdap.observedAt,
-        explanation: 'RDAP indicates this domain registration has expired.',
+        explanation: `RDAP indicates this domain registration has expired. ${DOMAIN_EXPIRY_SOURCE_NOTE}`,
         recommendationCode: 'RENEW_DOMAIN_IMMEDIATELY',
         errorReason: null,
         checkerVersion: DOMAIN_CHECKER_VERSION,
@@ -130,11 +143,13 @@ export class DomainExpiryChecker implements DomainChecker {
         evidence: {
           expiresAt: expiryDate.toISOString(),
           daysRemaining,
+          source: rdap.source,
           registrar: rdap.registrar,
+          observedAt: rdap.observedAt.toISOString(),
         },
         source: rdap.source,
         observedAt: rdap.observedAt,
-        explanation: `Domain expires in ${daysRemaining} day(s). Enable auto-renewal to prevent email outage.`,
+        explanation: `Domain expires in ${daysRemaining} day(s). Enable auto-renewal to prevent email outage. ${DOMAIN_EXPIRY_SOURCE_NOTE}`,
         recommendationCode: 'RENEW_DOMAIN_SOON',
         errorReason: null,
         checkerVersion: DOMAIN_CHECKER_VERSION,
@@ -152,11 +167,13 @@ export class DomainExpiryChecker implements DomainChecker {
       evidence: {
         expiresAt: expiryDate.toISOString(),
         daysRemaining,
+        source: rdap.source,
         registrar: rdap.registrar,
+        observedAt: rdap.observedAt.toISOString(),
       },
       source: rdap.source,
       observedAt: rdap.observedAt,
-      explanation: `Domain registration is valid (${daysRemaining} days remaining).`,
+      explanation: `Domain registration is valid (${daysRemaining} days remaining). ${DOMAIN_EXPIRY_SOURCE_NOTE}`,
       recommendationCode: null,
       errorReason: null,
       checkerVersion: DOMAIN_CHECKER_VERSION,

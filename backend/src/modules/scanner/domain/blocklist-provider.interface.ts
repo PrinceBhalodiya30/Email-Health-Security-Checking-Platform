@@ -1,7 +1,12 @@
 export const BLOCKLIST_PROVIDER = Symbol('BLOCKLIST_PROVIDER');
 
 export type BlocklistProviderStatus =
-  'LISTED' | 'NOT_LISTED' | 'UNAVAILABLE' | 'UNSUPPORTED';
+  | 'ABUSE_LISTED'
+  | 'POLICY_LISTED'
+  | 'NOT_LISTED'
+  | 'UNAVAILABLE'
+  | 'UNSUPPORTED'
+  | 'LISTED';
 
 export interface BlocklistProviderCheck {
   provider: string;

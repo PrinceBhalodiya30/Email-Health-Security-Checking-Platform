@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { domainToASCII } from 'node:url';
 import { Injectable } from '@nestjs/common';
+import { hasKnownSuffix, registrableDomain } from './registrable-domain';
 
 export class InvalidDomainError extends Error {
   constructor(message: string) {
@@ -129,6 +130,17 @@ export class DomainValidatorService {
     ) {
       throw new InvalidDomainError(
         'Local, internal, or reserved hostnames are not allowed',
+      );
+    }
+
+    // Reject a name that is only a public suffix (e.g. "co.uk"): RFC 7489 §3.2
+    // says a public suffix ("a list of DNS domain names reserved for
+    // registrations") cannot itself be an Organizational Domain. Also reject
+    // names whose TLD is not on the public suffix list (e.g. "example.zzz"),
+    // which cannot be registered and are almost always typos.
+    if (registrableDomain(ascii) === null || !hasKnownSuffix(ascii)) {
+      throw new InvalidDomainError(
+        'Domain must be a registrable name under a recognised public suffix (e.g. example.com)',
       );
     }
 

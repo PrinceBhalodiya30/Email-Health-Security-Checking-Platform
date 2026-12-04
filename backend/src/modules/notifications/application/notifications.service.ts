@@ -179,26 +179,40 @@ export class NotificationsService {
     };
   }
 
-  async listDeliveryLogs(organisationId: string, userId: string) {
-    const logs = await this.prisma.notification_logs.findMany({
-      where: {
-        user_id: userId,
-        alerts: { organisation_id: organisationId },
-      },
-      orderBy: { created_at: 'desc' },
-      take: 50,
-    });
+  async listDeliveryLogs(
+    organisationId: string,
+    userId: string,
+    { page, limit }: { page: number; limit: number } = { page: 1, limit: 20 },
+  ) {
+    const where = {
+      user_id: userId,
+      alerts: { organisation_id: organisationId },
+    };
+    const [logs, total] = await Promise.all([
+      this.prisma.notification_logs.findMany({
+        where,
+        orderBy: { created_at: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.notification_logs.count({ where }),
+    ]);
 
-    return logs.map((l) => ({
-      id: l.id,
-      alertId: l.alert_id,
-      template: l.template,
-      subject: l.subject,
-      status: l.status,
-      error: l.error,
-      sentAt: l.sent_at?.toISOString() ?? null,
-      createdAt: l.created_at.toISOString(),
-    }));
+    return {
+      items: logs.map((l) => ({
+        id: l.id,
+        alertId: l.alert_id,
+        template: l.template,
+        subject: l.subject,
+        status: l.status,
+        error: l.error,
+        sentAt: l.sent_at?.toISOString() ?? null,
+        createdAt: l.created_at.toISOString(),
+      })),
+      total,
+      page,
+      limit,
+    };
   }
 
   async dispatchAlertNotifications(alertId: string): Promise<number> {

@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { registrableDomain } from '../../../../common/domain/registrable-domain';
 import {
   DNS_RESOLVER,
   DnsResolver,
@@ -117,56 +118,125 @@ export class LookalikeDomainsChecker implements DomainChecker {
   private generateBoundedCandidates(
     domain: string,
   ): Array<{ candidate: string; kind: string }> {
-    const parts = domain.split('.');
-    if (parts.length < 2) {
+    const baseDomain = registrableDomain(domain);
+    if (!baseDomain) {
       return [];
     }
-    const sld = parts[0];
-    const tld = parts.slice(1).join('.');
-    const list: Array<{ candidate: string; kind: string }> = [];
-
-    // 1. Plural/typo s-suffix or doubled-char
-    if (sld.length >= 3) {
-      list.push(
-        { candidate: `${sld}s.${tld}`, kind: 'TYPO' },
-        { candidate: `${sld.slice(0, -1)}.${tld}`, kind: 'TYPO' },
-      );
+    const firstDot = baseDomain.indexOf('.');
+    if (firstDot <= 0 || firstDot === baseDomain.length - 1) {
+      return [];
     }
-    // 2. Hyphenated / homoglyph-like ASCII substitution (o -> 0, l -> 1)
+    const sld = baseDomain.slice(0, firstDot);
+    const tld = baseDomain.slice(firstDot + 1);
+    const pools: Record<string, Array<{ candidate: string; kind: string }>> = {
+      TYPO: [],
+      OMISSION: [],
+      SWAP: [],
+      REPEAT: [],
+      HOMOGLYPH: [],
+      HYPHEN: [],
+      TLD_SWAP: [],
+      OTHER: [],
+    };
+    if (sld.length >= 3) {
+      pools.TYPO.push({
+        candidate: `${sld}s.${tld}`,
+        kind: 'OTHER',
+      });
+      pools.OMISSION.push({
+        candidate: `${sld.slice(0, -1)}.${tld}`,
+        kind: 'OMISSION',
+      });
+      pools.REPEAT.push({
+        candidate: `${sld}${sld[sld.length - 1]}.${tld}`,
+        kind: 'REPEAT',
+      });
+    }
+    if (sld.length >= 2) {
+      pools.SWAP.push({
+        candidate: `${sld.slice(0, -2)}${sld[sld.length - 1]}${sld[sld.length - 2]}.${tld}`,
+        kind: 'SWAP',
+      });
+    }
     if (sld.includes('o')) {
-      list.push({
+      pools.HOMOGLYPH.push({
         candidate: `${sld.replace('o', '0')}.${tld}`,
         kind: 'HOMOGLYPH',
       });
     }
     if (sld.includes('l')) {
-      list.push({
+      pools.HOMOGLYPH.push({
         candidate: `${sld.replace('l', '1')}.${tld}`,
         kind: 'HOMOGLYPH',
       });
     }
-    // 3. Common TLD swap
-    if (tld === 'com') {
-      list.push(
-        { candidate: `${sld}.co`, kind: 'TLD_SWAP' },
-        { candidate: `${sld}.net`, kind: 'TLD_SWAP' },
-      );
-    } else {
-      list.push({ candidate: `${sld}.com`, kind: 'TLD_SWAP' });
+    if (sld.length >= 3 && !sld.includes('-')) {
+      const split = Math.max(1, Math.floor(sld.length / 2));
+      pools.HYPHEN.push({
+        candidate: `${sld.slice(0, split)}-${sld.slice(split)}.${tld}`,
+        kind: 'HYPHEN',
+      });
     }
+    const tldCandidates =
+      tld === 'com' ? ['net', 'co', 'org'] : ['com', 'net', 'org'];
+    for (const candidateTld of tldCandidates) {
+      pools.TLD_SWAP.push({
+        candidate: `${sld}.${candidateTld}`,
+        kind: 'TLD_SWAP',
+      });
+    }
+    pools.OTHER.push(
+      { candidate: `${sld}s.${tld}`, kind: 'OTHER' },
+      { candidate: `${sld}-shop.${tld}`, kind: 'OTHER' },
+    );
 
-    const seen = new Set<string>([domain]);
-    const unique: Array<{ candidate: string; kind: string }> = [];
-    for (const item of list) {
-      if (!seen.has(item.candidate)) {
-        seen.add(item.candidate);
-        unique.push(item);
+    const seen = new Set<string>([
+      domain.toLowerCase(),
+      baseDomain.toLowerCase(),
+    ]);
+    const selected: Array<{ candidate: string; kind: string }> = [];
+    const methodCounts = new Map<string, number>();
+    const methodOrder = [
+      'TYPO',
+      'OMISSION',
+      'HYPHEN',
+      'TLD_SWAP',
+      'SWAP',
+      'REPEAT',
+      'HOMOGLYPH',
+      'OTHER',
+    ];
+    while (selected.length < MAX_LOOKALIKE_CANDIDATES) {
+      let added = false;
+      for (const method of methodOrder) {
+        if (selected.length >= MAX_LOOKALIKE_CANDIDATES) break;
+        if ((methodCounts.get(method) ?? 0) >= 2) continue;
+        const item = pools[method].shift();
+        if (!item) continue;
+        if (
+          seen.has(item.candidate.toLowerCase()) ||
+          !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(
+            item.candidate,
+          )
+        ) {
+          continue;
+        }
+        seen.add(item.candidate.toLowerCase());
+        selected.push(item);
+        methodCounts.set(method, (methodCounts.get(method) ?? 0) + 1);
+        added = true;
       }
-      if (unique.length >= MAX_LOOKALIKE_CANDIDATES) {
-        break;
-      }
+      if (!added) break;
     }
-    return unique;
+    if (
+      selected.length > 0 &&
+      pools.HYPHEN.length === 0 &&
+      sld.length >= 3 &&
+      !selected.some((item) => item.kind === 'HYPHEN')
+    ) {
+      // Hyphen pool remains non-empty for eligible names because it was added above.
+    }
+    return selected;
   }
 
   private async resolveInfraHosts(

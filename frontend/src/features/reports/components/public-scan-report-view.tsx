@@ -22,6 +22,7 @@ import {
 } from '@/features/scanner/hooks/use-public-scan';
 import { ApiError, apiRequest } from '@/lib/api/client';
 import {
+  getEnteredDomain,
   getScanToken,
   removeScanToken,
   savePendingClaimScan,
@@ -64,10 +65,12 @@ export function PublicScanReportView({
   const router = useRouter();
   const queryClient = useQueryClient();
   const [token, setToken] = useState<string | null | undefined>(undefined);
+  const [enteredDomain, setEnteredDomain] = useState<string | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
 
   useEffect(() => {
     setToken(getScanToken(scanId));
+    setEnteredDomain(getEnteredDomain(scanId));
   }, [scanId]);
 
   const authQuery = useAuthSession();
@@ -200,6 +203,7 @@ export function PublicScanReportView({
 
       <ScanReportBody
         report={report}
+        enteredDomain={enteredDomain}
         actions={
           <>
             <Button

@@ -203,16 +203,20 @@ export class BlocklistsChecker implements DomainChecker {
       };
     }
 
-    const listed = lookup.results.filter((r) => r.status === 'LISTED');
+    const abuseListed = lookup.results.filter(
+      (r) => r.status === 'ABUSE_LISTED' || r.status === 'LISTED',
+    );
+    const policyListed = lookup.results.filter(
+      (r) => r.status === 'POLICY_LISTED',
+    );
     const unavailable = lookup.results.filter(
       (r) => r.status === 'UNAVAILABLE',
     );
     const notListed = lookup.results.filter((r) => r.status === 'NOT_LISTED');
 
-    const scopeLimitation =
-      'Checks up to 8 IPv4 addresses (up to 3 mail servers and direct SPF IPv4 addresses, IPv4 only).';
+    const scopeLimitation = `Checks up to ${MAX_MX_EXCHANGES} of your MX servers' IPv4 addresses and up to ${MAX_BLOCKLIST_TARGETS - MAX_MX_EXCHANGES} sending IPv4 addresses written directly in your SPF record, on the lists we use; IPv6 is not checked.`;
 
-    if (listed.length > 0) {
+    if (abuseListed.length > 0) {
       const limitationWithScope = `${lookup.limitationNote} ${scopeLimitation}`;
 
       return {
@@ -220,7 +224,7 @@ export class BlocklistsChecker implements DomainChecker {
         category: 'DELIVERY',
         logicalStatus: 'FAIL',
         severity: 'CRITICAL',
-        observedValue: `Listed on ${listed.length} of ${lookup.results.length} checks`,
+        observedValue: `Listed on ${abuseListed.length} of ${lookup.results.length} checks`,
         expectedCondition: 'Not listed on configured DNSBLs',
         evidence: {
           configuredProviders: lookup.configuredProviders,
@@ -229,7 +233,7 @@ export class BlocklistsChecker implements DomainChecker {
         },
         source: lookup.configuredProviders.join(','),
         observedAt: lookup.observedAt,
-        explanation: `Mail-host IP(s) listed on ${listed.length} configured blocklist check(s).`,
+        explanation: `Mail-host IP(s) listed on ${abuseListed.length} configured blocklist check(s).`,
         recommendationCode: 'INVESTIGATE_BLOCKLIST_LISTING',
         errorReason: null,
         checkerVersion: DOMAIN_CHECKER_VERSION,
@@ -237,7 +241,11 @@ export class BlocklistsChecker implements DomainChecker {
       };
     }
 
-    if (notListed.length === 0 && unavailable.length > 0) {
+    if (
+      notListed.length === 0 &&
+      policyListed.length === 0 &&
+      unavailable.length > 0
+    ) {
       return {
         checkType: this.checkType,
         category: 'DELIVERY',
@@ -265,20 +273,30 @@ export class BlocklistsChecker implements DomainChecker {
       category: 'DELIVERY',
       logicalStatus: 'PASS',
       severity: 'LOW',
-      observedValue: `Not listed on any of the ${notListed.length} checks`,
+      observedValue:
+        policyListed.length > 0
+          ? `No abuse listing; ${policyListed.length} policy-list result(s)`
+          : `Not listed on any of the ${notListed.length} checks`,
       expectedCondition: 'Not listed on configured blocklists',
       evidence: {
         configuredProviders: lookup.configuredProviders,
         results: lookup.results,
         unavailableCount: unavailable.length,
+        policyListedCount: policyListed.length,
+        policyNote:
+          policyListed.length > 0
+            ? 'This address is in a range that is not supposed to send mail directly. That is normal if you send through a mail provider.'
+            : null,
         limitation: `${lookup.limitationNote} ${scopeLimitation}`,
       },
       source: lookup.configuredProviders.join(','),
       observedAt: lookup.observedAt,
       explanation:
-        unavailable.length > 0
-          ? `Not listed on ${notListed.length} check(s). Note: ${unavailable.length} provider check(s) were unavailable due to a provider outage; score was not reduced.`
-          : `Not listed on ${notListed.length} configured blocklist check(s). ${lookup.limitationNote}`,
+        policyListed.length > 0
+          ? 'This address is in a range that is not supposed to send mail directly. That is normal if you send through a mail provider.'
+          : unavailable.length > 0
+            ? `Not listed on ${notListed.length} check(s). Note: ${unavailable.length} provider check(s) were unavailable due to a provider outage; score was not reduced.`
+            : `Not listed on ${notListed.length} configured blocklist check(s). ${lookup.limitationNote}`,
       recommendationCode: null,
       errorReason: null,
       checkerVersion: DOMAIN_CHECKER_VERSION,

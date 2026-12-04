@@ -7,9 +7,11 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { AuthenticatedContext } from '../../auth/domain/auth.types';
 import {
   AuthGuard,
@@ -108,7 +110,11 @@ export class MonitoringController {
   async getHistory(
     @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @Param('domainId', new ParseUUIDPipe()) domainId: string,
+    @Query() query: PaginationQueryDto,
   ) {
-    return this.monitoringService.getMonitoringHistory(orgId, domainId);
+    return this.monitoringService.getMonitoringHistory(orgId, domainId, {
+      page: query.page,
+      limit: query.limit,
+    });
   }
 }

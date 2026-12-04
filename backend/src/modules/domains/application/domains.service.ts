@@ -63,12 +63,21 @@ export class DomainsService {
     return this.mapDomain(created);
   }
 
-  async listDomains(organisationId: string) {
-    const rows = await this.prisma.domains.findMany({
-      where: { organisation_id: organisationId, deleted_at: null },
-      orderBy: { created_at: 'desc' },
-    });
-    return rows.map((r) => this.mapDomain(r));
+  async listDomains(
+    organisationId: string,
+    { page, limit }: { page: number; limit: number } = { page: 1, limit: 20 },
+  ) {
+    const where = { organisation_id: organisationId, deleted_at: null };
+    const [rows, total] = await Promise.all([
+      this.prisma.domains.findMany({
+        where,
+        orderBy: { created_at: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.domains.count({ where }),
+    ]);
+    return { items: rows.map((r) => this.mapDomain(r)), total, page, limit };
   }
 
   async getDomain(domainId: string, organisationId: string) {

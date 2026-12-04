@@ -6,6 +6,7 @@ import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Pagination, PaginatedResponse } from '@/components/ui/pagination';
 import { apiRequest } from '@/lib/api/client';
 
 interface AlertItem {
@@ -40,6 +41,7 @@ function NotificationsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>
   const [tab, setTab] = useState<'alerts' | 'preferences' | 'logs'>('alerts');
   const [alertStatus, setAlertStatus] = useState('');
   const [alertPage, setAlertPage] = useState(1);
+  const [logPage, setLogPage] = useState(1);
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -77,10 +79,10 @@ function NotificationsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>
   });
 
   const logsQuery = useQuery({
-    queryKey: ['notification-logs', activeOrgId],
+    queryKey: ['notification-logs', activeOrgId, logPage],
     queryFn: () =>
-      apiRequest<DeliveryLogItem[]>(
-        `/organisations/${activeOrgId}/notifications/delivery-logs`,
+      apiRequest<PaginatedResponse<DeliveryLogItem>>(
+        `/organisations/${activeOrgId}/notifications/delivery-logs?page=${logPage}&limit=20`,
       ),
   });
 
@@ -124,7 +126,7 @@ function NotificationsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>
 
   const alerts = alertsQuery.data?.items ?? [];
   const prefs = prefsQuery.data;
-  const logs = logsQuery.data ?? [];
+  const logs = logsQuery.data?.items ?? [];
 
   return (
     <div className="space-y-6">
@@ -196,29 +198,12 @@ function NotificationsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>
               <option value="SUPPRESSED">SUPPRESSED</option>
             </select>
 
-            {(alertsQuery.data?.total ?? 0) > 20 && (
-              <div className="flex items-center gap-2 text-[12px]">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={alertPage <= 1}
-                  onClick={() => setAlertPage((p) => Math.max(1, p - 1))}
-                >
-                  Previous
-                </Button>
-                <span className="font-mono text-on-surface-muted">
-                  Page {alertPage}
-                </span>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={alertPage * 20 >= (alertsQuery.data?.total ?? 0)}
-                  onClick={() => setAlertPage((p) => p + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            )}
+            <Pagination
+              page={alertPage}
+              limit={20}
+              total={alertsQuery.data?.total ?? 0}
+              onPageChange={setAlertPage}
+            />
           </div>
 
           {alerts.length === 0 ? (
@@ -432,6 +417,13 @@ function NotificationsContent({ activeOrgId }: Readonly<{ activeOrgId: string }>
               )}
             </tbody>
           </table>
+          <Pagination
+            page={logPage}
+            limit={20}
+            total={logsQuery.data?.total ?? 0}
+            onPageChange={setLogPage}
+            isLoading={logsQuery.isFetching}
+          />
         </Card>
       )}
     </div>

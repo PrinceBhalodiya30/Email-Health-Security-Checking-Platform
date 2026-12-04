@@ -9,6 +9,7 @@ import { DashboardShell } from '@/components/layout/dashboard-shell';
 import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Pagination, PaginatedResponse } from '@/components/ui/pagination';
 import { useCreateOrgScanMutation } from '@/features/scanner/hooks/use-public-scan';
 import { apiRequest } from '@/lib/api/client';
 
@@ -32,12 +33,16 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
   const [dnsProvider, setDnsProvider] = useState('');
   const [mailProvider, setMailProvider] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
   const orgScanMutation = useCreateOrgScanMutation(activeOrgId);
 
   const domainsQuery = useQuery({
-    queryKey: ['domains', activeOrgId],
+    queryKey: ['domains', activeOrgId, page, limit],
     queryFn: () =>
-      apiRequest<ManagedDomain[]>(`/organisations/${activeOrgId}/domains`),
+      apiRequest<PaginatedResponse<ManagedDomain>>(
+        `/organisations/${activeOrgId}/domains?page=${page}&limit=${limit}`,
+      ),
   });
 
   const addMutation = useMutation({
@@ -55,6 +60,7 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
       setDomainInput('');
       setDnsProvider('');
       setMailProvider('');
+      setPage(1);
       void queryClient.invalidateQueries({ queryKey: ['domains', activeOrgId] });
     },
     onError: (err: unknown) => {
@@ -69,6 +75,7 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
       }),
     onSuccess: () => {
       setErrorMsg(null);
+      setPage(1);
       void queryClient.invalidateQueries({ queryKey: ['domains', activeOrgId] });
     },
     onError: (err: unknown) => {
@@ -78,7 +85,7 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
     },
   });
 
-  const domains = domainsQuery.data ?? [];
+  const domains = domainsQuery.data?.items ?? [];
 
   return (
     <div className="space-y-6">
@@ -264,6 +271,18 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
             </tbody>
           </table>
         </div>
+        <Pagination
+          page={page}
+          limit={limit}
+          total={domainsQuery.data?.total ?? 0}
+          onPageChange={setPage}
+          onPageSizeChange={(l) => {
+            setLimit(l);
+            setPage(1);
+          }}
+          pageSizeOptions={[10, 20, 50]}
+          isLoading={domainsQuery.isFetching}
+        />
       </Card>
     </div>
   );

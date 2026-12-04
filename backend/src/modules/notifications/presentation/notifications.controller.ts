@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { AuthenticatedContext } from '../../auth/domain/auth.types';
 import {
   AuthGuard,
@@ -91,7 +92,11 @@ export class NotificationsController {
   async listDeliveryLogs(
     @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @CurrentUser() ctx: AuthenticatedContext,
+    @Query() query: PaginationQueryDto,
   ) {
-    return this.notificationsService.listDeliveryLogs(orgId, ctx.userId);
+    return this.notificationsService.listDeliveryLogs(orgId, ctx.userId, {
+      page: query.page,
+      limit: query.limit,
+    });
   }
 }

@@ -297,6 +297,12 @@ export function validateEnv(
     throw new Error(`Environment configuration validation failed: ${details}`);
   }
 
+  if (validatedConfig.CAPTCHA_ENABLED) {
+    throw new Error(
+      'CAPTCHA_ENABLED is true but no CAPTCHA provider is implemented. Set CAPTCHA_ENABLED=false.',
+    );
+  }
+
   const rawIpSecret = config.IP_HASH_SECRET;
   const trimmedIpSecret =
     typeof rawIpSecret === 'string' ? rawIpSecret.trim() : '';
@@ -317,6 +323,15 @@ export function validateEnv(
   ) {
     new Logger('EnvValidation').warn(
       'Using development default for IP_HASH_SECRET; set a random 32+ character value before deploying to production.',
+    );
+  }
+
+  if (
+    validatedConfig.NODE_ENV === NodeEnvironment.Production &&
+    !validatedConfig.CAPTCHA_ENABLED
+  ) {
+    new Logger('EnvValidation').warn(
+      'CAPTCHA is disabled. Public scans rely on rate limits only.',
     );
   }
 

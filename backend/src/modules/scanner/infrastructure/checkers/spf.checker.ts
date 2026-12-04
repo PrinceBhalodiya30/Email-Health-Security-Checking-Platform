@@ -43,6 +43,8 @@ interface SpfRecursiveState {
   macroTargetsSkipped: string[];
   truncatedAtLimit: boolean;
   redirectedAllQualifier: string | null;
+  mxNameLimitExceeded: boolean;
+  ptrMechanismPresent: boolean;
 }
 
 function isValidSpfMechanism(token: string): boolean {
@@ -56,14 +58,20 @@ function parseSpfTokens(tokens: string[]): {
   redirectTarget: string | null;
   lookupCount: number;
   allQualifier: string | null;
+  mxMechanisms: string[];
+  ptrMechanismPresent: boolean;
 } {
   const invalidTokens: string[] = [];
   const includes: string[] = [];
   let redirectTarget: string | null = null;
   let lookupCount = 0;
   let allQualifier: string | null = null;
+  const mxMechanisms: string[] = [];
+  let ptrMechanismPresent = false;
+  let foundAll = false;
 
   for (const token of tokens) {
+    if (foundAll) break;
     if (!isValidSpfMechanism(token)) {
       invalidTokens.push(token);
       continue;
@@ -74,6 +82,15 @@ function parseSpfTokens(tokens: string[]): {
     if (LOOKUP_MECHANISMS.has(mechName) || mechName === 'redirect') {
       lookupCount += 1;
     }
+    if (mechName === 'mx') {
+      const stripped = token.replace(/^[+\-~?]/, '');
+      mxMechanisms.push(
+        stripped.includes(':')
+          ? stripped.slice(stripped.indexOf(':') + 1).split('/')[0]
+          : '',
+      );
+    }
+    if (mechName === 'ptr') ptrMechanismPresent = true;
     if (mechName === 'include') {
       includes.push(stripped.slice('include:'.length).toLowerCase());
     }
@@ -83,6 +100,7 @@ function parseSpfTokens(tokens: string[]): {
     if (mechName === 'all') {
       const prefix = token[0];
       allQualifier = ['-', '~', '?', '+'].includes(prefix) ? prefix : '+';
+      foundAll = true;
     }
   }
 
@@ -92,6 +110,8 @@ function parseSpfTokens(tokens: string[]): {
     redirectTarget,
     lookupCount,
     allQualifier,
+    mxMechanisms,
+    ptrMechanismPresent,
   };
 }
 
@@ -176,6 +196,8 @@ export class SpfChecker implements DomainChecker {
         redirectTarget,
         lookupCount,
         allQualifier,
+        mxMechanisms,
+        ptrMechanismPresent,
       } = parseSpfTokens(tokens);
 
       const detectedSenders = this.detectSenders(includes);
@@ -244,7 +266,11 @@ export class SpfChecker implements DomainChecker {
         macroTargetsSkipped: [],
         truncatedAtLimit: false,
         redirectedAllQualifier: null,
+        mxNameLimitExceeded: false,
+        ptrMechanismPresent: false,
       };
+      state.ptrMechanismPresent = ptrMechanismPresent;
+      await this.checkMxMechanismNames(context.domain, mxMechanisms, state);
       const initialTargets: Array<{ domain: string; isRedirect: boolean }> = [
         ...includes.map((d) => ({ domain: d, isRedirect: false })),
         ...(redirectTarget && allQualifier === null
@@ -260,6 +286,33 @@ export class SpfChecker implements DomainChecker {
 
       const effectiveAllQualifier =
         allQualifier ?? state.redirectedAllQualifier;
+
+      if (state.mxNameLimitExceeded) {
+        return {
+          checkType: this.checkType,
+          category: 'SECURITY',
+          logicalStatus: 'FAIL',
+          severity: 'HIGH',
+          observedValue: raw,
+          expectedCondition:
+            'An mx mechanism must not resolve to more than 10 MX names',
+          evidence: {
+            spfRecords,
+            allQualifier,
+            totalLookupCount: state.totalLookupCount,
+            mxNameLimitExceeded: true,
+            ptrMechanismPresent: state.ptrMechanismPresent,
+          },
+          source: resolverSource,
+          observedAt,
+          explanation:
+            'SPF mx mechanism resolved to more than 10 MX names (permanent RFC 7208 error).',
+          recommendationCode: 'REDUCE_SPF_MX_NAMES',
+          errorReason: 'MX mechanism exceeded 10-name limit',
+          checkerVersion: DOMAIN_CHECKER_VERSION,
+          dnsRecords: [dnsRecord],
+        };
+      }
 
       if (state.loopDetected) {
         return {
@@ -409,6 +462,10 @@ export class SpfChecker implements DomainChecker {
           evaluatedDomains: state.evaluatedDomains,
           lookupErrors: state.lookupErrors,
           macroTargetsSkipped: state.macroTargetsSkipped,
+          ptrMechanismPresent: state.ptrMechanismPresent,
+          ptrNote: state.ptrMechanismPresent
+            ? 'ptr is discouraged by RFC 7208 and is not resolved.'
+            : null,
           truncatedAtLimit: state.truncatedAtLimit,
           detectedSenders,
           managedSenders,
@@ -464,6 +521,25 @@ export class SpfChecker implements DomainChecker {
 
   private detectSenders(includes: string[]): string[] {
     return detectSpfSenders(includes);
+  }
+
+  private async checkMxMechanismNames(
+    baseDomain: string,
+    mxMechanisms: string[],
+    state: SpfRecursiveState,
+  ): Promise<void> {
+    for (const mechanismDomain of mxMechanisms) {
+      const domain = mechanismDomain || baseDomain;
+      try {
+        const mx = await this.dnsResolver.resolveMx(domain);
+        if (mx.length > 10) {
+          state.mxNameLimitExceeded = true;
+          return;
+        }
+      } catch {
+        // MX lookup failures are handled by the normal SPF lookup-error paths.
+      }
+    }
   }
 
   private async evaluateSpfTargets(
@@ -536,6 +612,10 @@ export class SpfChecker implements DomainChecker {
 
       const parsed = parseSpfTokens(spf.trim().split(/\s+/).slice(1));
       state.totalLookupCount += parsed.lookupCount;
+      if (parsed.ptrMechanismPresent) {
+        state.ptrMechanismPresent = true;
+      }
+      await this.checkMxMechanismNames(target, parsed.mxMechanisms, state);
 
       if (isRedirect && parsed.allQualifier !== null) {
         state.redirectedAllQualifier = parsed.allQualifier;

@@ -9,6 +9,7 @@ import {
 } from '@/features/scanner/api/public-scan.api';
 import {
   removeScanToken,
+  saveEnteredDomain,
   savePendingClaimScan,
   saveScanToken,
 } from '@/lib/auth/scan-token-store';
@@ -18,6 +19,9 @@ export function useCreatePublicScanMutation() {
     mutationFn: submitPublicScan,
     onSuccess: (data) => {
       saveScanToken(data.scanId, data.accessToken);
+      if (data.enteredDomain && data.enteredDomain !== data.domain) {
+        saveEnteredDomain(data.scanId, data.enteredDomain);
+      }
     },
   });
 }
@@ -27,6 +31,9 @@ export function useCreateOrgScanMutation(organisationId: string) {
     mutationFn: async (domain: string) => {
       const created = await submitPublicScan({ domain });
       saveScanToken(created.scanId, created.accessToken);
+      if (created.enteredDomain && created.enteredDomain !== created.domain) {
+        saveEnteredDomain(created.scanId, created.enteredDomain);
+      }
       if (organisationId) {
         savePendingClaimScan(created.scanId);
       }

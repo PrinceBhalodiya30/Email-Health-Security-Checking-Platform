@@ -8,10 +8,12 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { IsBoolean, IsOptional, IsString } from 'class-validator';
+import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { AuthenticatedContext } from '../../auth/domain/auth.types';
 import {
   AuthGuard,
@@ -72,7 +74,11 @@ export class DmarcController {
   async getSummary(
     @Param('orgId', new ParseUUIDPipe()) orgId: string,
     @Param('domainId', new ParseUUIDPipe()) domainId: string,
+    @Query() query: PaginationQueryDto,
   ) {
-    return this.dmarcService.getSummary(orgId, domainId);
+    return this.dmarcService.getSummary(orgId, domainId, {
+      page: query.page,
+      limit: query.limit,
+    });
   }
 }
