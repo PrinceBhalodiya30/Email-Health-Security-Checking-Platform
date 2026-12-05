@@ -29,6 +29,7 @@ import {
 import {
   ActiveSessionRecord,
   AUTH_REPOSITORY,
+  AuthenticatedUserProfileRecord,
   AuthRepositoryPort,
 } from '../domain/auth.repository.port';
 import {
@@ -492,6 +493,12 @@ export class AuthService {
 
   async logout(sessionId: string, userId: string): Promise<void> {
     await this.authRepository.revokeSessionById(sessionId, userId);
+  }
+
+  getCurrentUserProfile(
+    userId: string,
+  ): Promise<AuthenticatedUserProfileRecord> {
+    return this.authRepository.findUserProfileById(userId);
   }
 
   async authenticateAccessToken(

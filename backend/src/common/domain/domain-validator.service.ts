@@ -10,6 +10,9 @@ export class InvalidDomainError extends Error {
   }
 }
 
+export const HOSTED_ADDRESS_ERROR_MESSAGE =
+  'This looks like a hosted address. Email security is set on your own domain, for example yourshop.co.uk. Please enter your own domain.';
+
 const RESERVED_SINGLE_LABELS = new Set([
   'localhost',
   'local',

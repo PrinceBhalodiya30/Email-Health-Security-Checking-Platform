@@ -53,6 +53,16 @@ export interface AuthUserRecord {
   lastLoginAt: Date | null;
 }
 
+export interface AuthMembershipRecord {
+  organisationId: string;
+  organisationName: string;
+  role: string;
+}
+
+export interface AuthenticatedUserProfileRecord extends AuthUserRecord {
+  memberships: AuthMembershipRecord[];
+}
+
 export interface ActiveSessionRecord {
   sessionId: string;
   user: AuthUserRecord;
@@ -73,6 +83,7 @@ export interface AuthAuditInput {
 
 export interface AuthRepositoryPort {
   findUserIdByEmail(email: string): Promise<string | null>;
+  findUserProfileById(userId: string): Promise<AuthenticatedUserProfileRecord>;
   createMagicLinkToken(input: CreateMagicLinkTokenInput): Promise<void>;
   consumeMagicLinkAndCreateSession(
     input: ConsumeMagicLinkInput,

@@ -41,6 +41,23 @@ describe('DomainScanForm', () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
+  it('supports a second form with a distinct input id and no quick-domain suggestions', () => {
+    renderWithQuery(
+      <>
+        <DomainScanForm />
+        <DomainScanForm
+          inputId="footer-store-domain-input"
+          showQuickDomains={false}
+        />
+      </>,
+    );
+
+    const domainInputs = screen.getAllByLabelText('Store domain');
+    expect(domainInputs).toHaveLength(2);
+    expect(domainInputs[1]).toHaveAttribute('id', 'footer-store-domain-input');
+    expect(screen.getAllByRole('button', { name: /shopify\.com/i })).toHaveLength(1);
+  });
+
   it('submits a valid domain, stores capability token in sessionStorage, and navigates to progress page', async () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,

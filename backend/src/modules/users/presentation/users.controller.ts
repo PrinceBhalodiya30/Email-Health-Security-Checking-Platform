@@ -5,7 +5,6 @@ import {
   Get,
   HttpCode,
   HttpStatus,
-  NotFoundException,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -13,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { plainToInstance } from 'class-transformer';
-import { PrismaService } from '../../../infrastructure/database/prisma.service';
+import { UsersService } from '../application/users.service';
 import { AuthenticatedContext } from '../../auth/domain/auth.types';
 import {
   AuthGuard,
@@ -30,16 +29,14 @@ import {
 @Controller('users')
 @UseGuards(AuthGuard, CsrfGuard)
 export class UsersController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly usersService: UsersService) {}
 
   @Get('me')
   @ApiOperation({ summary: 'Retrieve current authenticated user profile' })
   async getMe(
     @CurrentUser() ctx: AuthenticatedContext,
   ): Promise<UserProfileViewDto> {
-    const user = await this.prisma.users.findFirstOrThrow({
-      where: { id: ctx.userId, deleted_at: null },
-    });
+    const user = await this.usersService.getProfile(ctx.userId);
 
     return plainToInstance(
       UserProfileViewDto,
@@ -64,18 +61,7 @@ export class UsersController {
     @CurrentUser() ctx: AuthenticatedContext,
     @Body() dto: UpdateUserProfileDto,
   ): Promise<UserProfileViewDto> {
-    const updated = await this.prisma.users.update({
-      where: { id: ctx.userId },
-      data: {
-        ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
-        ...(dto.companyName !== undefined
-          ? { company_name: dto.companyName.trim() }
-          : {}),
-        ...(dto.marketingOptIn !== undefined
-          ? { marketing_opt_in: dto.marketingOptIn }
-          : {}),
-      },
-    });
+    const updated = await this.usersService.updateProfile(ctx.userId, dto);
 
     return plainToInstance(
       UserProfileViewDto,
@@ -99,15 +85,7 @@ export class UsersController {
   async listSessions(
     @CurrentUser() ctx: AuthenticatedContext,
   ): Promise<UserSessionViewDto[]> {
-    const now = new Date();
-    const rows = await this.prisma.sessions.findMany({
-      where: {
-        user_id: ctx.userId,
-        revoked_at: null,
-        expires_at: { gt: now },
-      },
-      orderBy: { created_at: 'desc' },
-    });
+    const rows = await this.usersService.listActiveSessions(ctx.userId);
 
     return rows.map((row) =>
       plainToInstance(
@@ -133,19 +111,7 @@ export class UsersController {
     @CurrentUser() ctx: AuthenticatedContext,
     @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
   ): Promise<{ revoked: true }> {
-    const res = await this.prisma.sessions.updateMany({
-      where: {
-        id: sessionId,
-        user_id: ctx.userId,
-        revoked_at: null,
-      },
-      data: { revoked_at: new Date() },
-    });
-
-    if (res.count === 0) {
-      throw new NotFoundException('Active session not found.');
-    }
-
+    await this.usersService.revokeSession(ctx.userId, sessionId);
     return { revoked: true };
   }
 }

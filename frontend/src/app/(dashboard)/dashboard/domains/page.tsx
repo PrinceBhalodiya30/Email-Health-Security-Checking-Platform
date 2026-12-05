@@ -17,6 +17,7 @@ interface ManagedDomain {
   id: string;
   organisationId: string;
   name: string;
+  enteredDomain?: string;
   isVerified: boolean;
   verifiedAt: string | null;
   dnsProvider: string | null;
@@ -26,13 +27,17 @@ interface ManagedDomain {
   createdAt: string;
 }
 
+const HOSTED_ADDRESS_ERROR_PREFIX = 'This looks like a hosted address.';
+
 function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [domainInput, setDomainInput] = useState('');
+  const [domainFieldError, setDomainFieldError] = useState<string | null>(null);
   const [dnsProvider, setDnsProvider] = useState('');
   const [mailProvider, setMailProvider] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(20);
   const orgScanMutation = useCreateOrgScanMutation(activeOrgId);
@@ -55,8 +60,15 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
           ...(mailProvider.trim() ? { mailProvider: mailProvider.trim() } : {}),
         },
       }),
-    onSuccess: () => {
+    onSuccess: (addedDomain) => {
       setErrorMsg(null);
+      setDomainFieldError(null);
+      setSuccessMsg(
+        addedDomain.enteredDomain &&
+          addedDomain.enteredDomain !== addedDomain.name
+          ? `You entered ${addedDomain.enteredDomain}. We added ${addedDomain.name}, because email security is set for the main domain.`
+          : null,
+      );
       setDomainInput('');
       setDnsProvider('');
       setMailProvider('');
@@ -64,6 +76,16 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
       void queryClient.invalidateQueries({ queryKey: ['domains', activeOrgId] });
     },
     onError: (err: unknown) => {
+      setSuccessMsg(null);
+      if (
+        err instanceof Error &&
+        err.message.startsWith(HOSTED_ADDRESS_ERROR_PREFIX)
+      ) {
+        setErrorMsg(null);
+        setDomainFieldError(err.message);
+        return;
+      }
+      setDomainFieldError(null);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to add domain.');
     },
   });
@@ -120,36 +142,61 @@ function DomainsListContent({ activeOrgId }: Readonly<{ activeOrgId: string }>) 
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            setSuccessMsg(null);
+            setDomainFieldError(null);
+            setErrorMsg(null);
             addMutation.mutate();
           }}
           className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4"
         >
-          <input
-            type="text"
-            required
-            value={domainInput}
-            onChange={(e) => setDomainInput(e.target.value)}
-            placeholder="mystore.com"
-            className="rounded-lg border border-outline bg-surface px-3 py-2 font-mono text-[13px] text-on-surface focus:border-primary focus:outline-none"
-          />
+          <div className="min-w-0">
+            <input
+              type="text"
+              required
+              value={domainInput}
+              onChange={(e) => {
+                setDomainInput(e.target.value);
+                setDomainFieldError(null);
+              }}
+              placeholder="mystore.com"
+              aria-invalid={Boolean(domainFieldError)}
+              aria-describedby={
+                domainFieldError ? 'managed-domain-input-error' : undefined
+              }
+              className="w-full min-w-0 rounded-lg border border-outline bg-surface px-3 py-2 font-mono text-[13px] text-on-surface focus:border-primary focus:outline-none"
+            />
+            {domainFieldError && (
+              <p
+                id="managed-domain-input-error"
+                className="mt-1 text-[12px] text-error"
+              >
+                {domainFieldError}
+              </p>
+            )}
+          </div>
           <input
             type="text"
             value={dnsProvider}
             onChange={(e) => setDnsProvider(e.target.value)}
             placeholder="DNS Host (e.g. Cloudflare)"
-            className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px] text-on-surface focus:border-primary focus:outline-none"
+            className="w-full min-w-0 rounded-lg border border-outline bg-surface px-3 py-2 text-[13px] text-on-surface focus:border-primary focus:outline-none"
           />
           <input
             type="text"
             value={mailProvider}
             onChange={(e) => setMailProvider(e.target.value)}
             placeholder="Mail Host (e.g. Google)"
-            className="rounded-lg border border-outline bg-surface px-3 py-2 text-[13px] text-on-surface focus:border-primary focus:outline-none"
+            className="w-full min-w-0 rounded-lg border border-outline bg-surface px-3 py-2 text-[13px] text-on-surface focus:border-primary focus:outline-none"
           />
           <Button type="submit" disabled={addMutation.isPending}>
             {addMutation.isPending ? 'Adding...' : 'Add Domain'}
           </Button>
         </form>
+        {successMsg && (
+          <p role="status" aria-live="polite" className="mt-3 text-[13px] text-on-surface-subtle">
+            {successMsg}
+          </p>
+        )}
       </Card>
 
       <Card className="p-0 overflow-hidden">

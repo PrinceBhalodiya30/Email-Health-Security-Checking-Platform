@@ -3,7 +3,12 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { DomainValidatorService } from '../../../common/domain/domain-validator.service';
+import {
+  DomainValidatorService,
+  HOSTED_ADDRESS_ERROR_MESSAGE,
+  InvalidDomainError,
+} from '../../../common/domain/domain-validator.service';
+import { resolveDomainInput } from '../../../common/domain/registrable-domain';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { DomainVerificationService } from './domain-verification.service';
 
@@ -22,9 +27,14 @@ export class DomainsService {
     dnsProvider?: string;
     mailProvider?: string;
   }) {
-    const normalized = this.domainValidator.validateAndNormalize(
+    const validatedDomain = this.domainValidator.validateAndNormalize(
       input.rawDomain,
     );
+    const resolution = resolveDomainInput(validatedDomain);
+    if (resolution.isHostedAddress) {
+      throw new InvalidDomainError(HOSTED_ADDRESS_ERROR_MESSAGE);
+    }
+    const normalized = resolution.registrable ?? validatedDomain;
 
     const existing = await this.prisma.domains.findFirst({
       where: {
@@ -60,7 +70,10 @@ export class DomainsService {
       },
     });
 
-    return this.mapDomain(created);
+    return {
+      ...this.mapDomain(created),
+      enteredDomain: input.rawDomain,
+    };
   }
 
   async listDomains(

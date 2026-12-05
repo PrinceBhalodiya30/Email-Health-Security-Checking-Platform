@@ -17,16 +17,13 @@ import { ChecksCoverageGrid } from '@/features/marketing/components/checks-cover
 import { LandingFaq } from '@/features/marketing/components/landing-faq';
 import { DomainScanForm } from '@/features/scanner/components/domain-scan-form';
 
-const SUPPORTED_PLATFORMS = [
-  'Shopify',
-  'WooCommerce',
-  'Klaviyo',
-  'Mailchimp',
-  'Google Workspace',
-  'Microsoft 365',
-  'Cloudflare',
-  'GoDaddy',
-  '123 Reg',
+const PLATFORM_GROUPS = [
+  { label: 'Storefronts', platforms: ['Shopify', 'WooCommerce'] },
+  {
+    label: 'Email services',
+    platforms: ['Klaviyo', 'Mailchimp', 'Google Workspace', 'Microsoft 365'],
+  },
+  { label: 'DNS providers', platforms: ['Cloudflare', 'GoDaddy', '123 Reg'] },
 ];
 
 export default function LandingPage() {
@@ -38,21 +35,16 @@ export default function LandingPage() {
         {/* 1. Hero & Domain Scanner */}
         <section
           id="hero-scanner"
-          className="scroll-mt-[65px] bg-surface-subtle px-4 py-16 sm:px-8"
+          className="scroll-mt-[65px] bg-surface-subtle px-4 py-10 sm:px-8 sm:py-12"
         >
-          <div className="mx-auto flex max-w-4xl flex-col items-center gap-6 text-center">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-primary-container px-3 py-1 text-[12px] font-semibold text-on-primary-container">
-              Read-Only DNS &amp; Email Security Diagnostics
-            </span>
-
-            <h1 className="max-w-3xl text-[32px] font-bold leading-[40px] tracking-[-0.25px] text-on-surface sm:text-[48px] sm:leading-[56px] sm:tracking-[-0.5px]">
-              Check Your Store&apos;s Email Security &amp; Deliverability in 15
-              Seconds
+          <div className="mx-auto flex max-w-4xl flex-col items-center gap-5 text-center sm:gap-6">
+            <h1 className="max-w-3xl text-balance text-[32px] font-bold leading-[38px] tracking-[-0.5px] text-on-surface sm:text-[48px] sm:leading-[54px] sm:tracking-[-0.75px]">
+              Check your store&apos;s email security
             </h1>
 
-            <p className="max-w-2xl text-[17px] leading-[26px] text-on-surface-subtle">
-              No account required. Real-time SPF, DKIM, DMARC, MX, and domain
-              health diagnostics built for online sellers.
+            <p className="max-w-2xl text-[16px] leading-[24px] text-on-surface-subtle sm:text-[17px] sm:leading-[26px]">
+              See how your domain is set up for store email, delivery, and
+              security. No account required.
             </p>
 
             <div className="w-full">
@@ -85,18 +77,33 @@ export default function LandingPage() {
           aria-label="Supported platforms"
           className="border-y border-outline-subtle bg-surface px-4 py-8 sm:px-8"
         >
-          <div className="mx-auto flex max-w-6xl flex-col items-center gap-4 text-center">
-            <p className="text-[13px] text-on-surface-muted">
-              Works with your storefront, email platform &amp; DNS host
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
-              {SUPPORTED_PLATFORMS.map((platform) => (
-                <span
-                  key={platform}
-                  className="rounded-full border border-outline-subtle bg-surface-subtle px-3 py-1 text-[12px] font-semibold text-on-surface-subtle"
-                >
-                  {platform}
-                </span>
+          <div className="mx-auto flex max-w-6xl flex-col items-center gap-5 text-center">
+            <div>
+              <h2 className="text-[18px] font-semibold text-on-surface">
+                Scan domains used with common seller platforms
+              </h2>
+              <p className="mt-1 text-[13px] text-on-surface-muted">
+                Enter a domain to check its public records. No platform login
+                needed.
+              </p>
+            </div>
+            <div className="grid w-full gap-5 sm:grid-cols-3">
+              {PLATFORM_GROUPS.map((group) => (
+                <div key={group.label} className="flex flex-col gap-2">
+                  <h3 className="text-[12px] font-semibold uppercase tracking-wide text-on-surface-muted">
+                    {group.label}
+                  </h3>
+                  <ul className="flex flex-wrap justify-center gap-2">
+                    {group.platforms.map((platform) => (
+                      <li
+                        key={platform}
+                        className="rounded-full border border-outline-subtle bg-surface-subtle px-3 py-1 text-[12px] font-semibold text-on-surface-subtle"
+                      >
+                        {platform}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ))}
             </div>
           </div>
@@ -109,14 +116,9 @@ export default function LandingPage() {
         >
           <div className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-10 lg:grid-cols-12">
             <div className="flex flex-col gap-5 lg:col-span-5">
-              <div className="flex flex-col gap-2">
-                <span className="text-[12px] font-semibold uppercase tracking-wide text-primary">
-                  What you get
-                </span>
-                <h2 className="text-[28px] font-bold leading-[36px] tracking-[-0.25px] text-on-surface sm:text-[32px] sm:leading-[40px]">
-                  Plain-English Answers, Not Raw DNS Jargon
-                </h2>
-              </div>
+              <h2 className="text-[28px] font-bold leading-[36px] tracking-[-0.25px] text-on-surface sm:text-[32px] sm:leading-[40px]">
+                Plain-English Answers, Not Raw DNS Jargon
+              </h2>
 
               <ul className="flex flex-col gap-3 text-[15px] text-on-surface-subtle">
                 <li className="flex items-start gap-2.5">
@@ -162,10 +164,13 @@ export default function LandingPage() {
             </div>
 
             <div className="flex flex-col gap-5 rounded-xl border border-outline-subtle bg-surface p-6 shadow-sm lg:col-span-7">
+              <p className="self-start rounded-full bg-primary-container px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-on-primary-container">
+                Illustrative example · not a live scan
+              </p>
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle pb-4">
                 <div className="flex items-center gap-2.5">
                   <span className="font-mono text-[18px] font-semibold text-on-surface">
-                    next.co.uk
+                    example.com
                   </span>
                   <span className="rounded-full bg-pass-container px-2.5 py-0.5 text-[11px] font-semibold uppercase text-on-pass-container">
                     Complete
@@ -230,7 +235,7 @@ export default function LandingPage() {
                 </span>
                 <code className="overflow-x-auto font-mono text-[12px] text-on-surface">
                   TXT &nbsp; _dmarc &nbsp; v=DMARC1; p=none;
-                  rua=mailto:dmarc@next.co.uk
+                  rua=mailto:dmarc@example.com
                 </code>
               </div>
             </div>
@@ -244,52 +249,57 @@ export default function LandingPage() {
         >
           <div className="mx-auto flex max-w-6xl flex-col gap-10">
             <h2 className="mx-auto max-w-2xl text-center text-[28px] font-bold leading-[36px] tracking-[-0.25px] text-on-surface sm:text-[32px] sm:leading-[40px]">
-              Built for Online Sellers Who Want Customers to Trust Every Email
+              Protect order emails and keep your domain healthy
             </h2>
 
             <div className="grid grid-cols-1 items-stretch gap-6 md:grid-cols-3">
-              <Card className="flex h-full flex-col gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-primary">
-                  <ShieldAlert className="h-5 w-5" aria-hidden="true" />
-                </div>
-                <h3 className="text-[18px] font-semibold text-on-surface">
-                  Stop Order &amp; Invoice Spoofing
-                </h3>
-                <p className="text-[15px] text-on-surface-subtle">
-                  Prevent scammers from sending fake payment-change emails using
-                  your shop&apos;s domain (
-                  <span className="font-mono text-[13px]">
-                    orders@yourstore.co.uk
+              <div className="flex h-full flex-col gap-3 border-t border-outline-subtle pt-5">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-primary">
+                    <ShieldAlert className="h-5 w-5" aria-hidden="true" />
                   </span>
-                  ).
-                </p>
-              </Card>
-
-              <Card className="flex h-full flex-col gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-primary">
-                  <MailCheck className="h-5 w-5" aria-hidden="true" />
+                  <h3 className="text-[18px] font-semibold text-on-surface">
+                    Reduce payment-change impersonation
+                  </h3>
                 </div>
-                <h3 className="text-[18px] font-semibold text-on-surface">
-                  Keep Receipts Out of Spam
-                </h3>
                 <p className="text-[15px] text-on-surface-subtle">
-                  Meet Google and Yahoo sender requirements (SPF, DKIM, DMARC)
-                  so order confirmations land in the inbox.
+                  SPF, DKIM, and DMARC records give receiving email services
+                  rules they can use when assessing messages that claim to come
+                  from your domain.
                 </p>
-              </Card>
+              </div>
 
-              <Card className="flex h-full flex-col gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-primary">
-                  <BellRing className="h-5 w-5" aria-hidden="true" />
+              <div className="flex h-full flex-col gap-3 border-t border-outline-subtle pt-5">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-primary">
+                    <MailCheck className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <h3 className="text-[18px] font-semibold text-on-surface">
+                    Find issues affecting order emails
+                  </h3>
                 </div>
-                <h3 className="text-[18px] font-semibold text-on-surface">
-                  Catch Silent DNS Breaks Early
-                </h3>
                 <p className="text-[15px] text-on-surface-subtle">
-                  Spot domain expiry risks, blocklist listings, or misconfigured
-                  mail servers before customers complain.
+                  Check sender-authentication and mail-routing records that
+                  help reveal domain setup issues. The scan checks records; it
+                  does not test inbox placement.
                 </p>
-              </Card>
+              </div>
+
+              <div className="flex h-full flex-col gap-3 border-t border-outline-subtle pt-5">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-container text-primary">
+                    <BellRing className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <h3 className="text-[18px] font-semibold text-on-surface">
+                    Catch domain issues early
+                  </h3>
+                </div>
+                <p className="text-[15px] text-on-surface-subtle">
+                  Review public signals such as registration expiry, mail
+                  servers, and blocklists that can affect your domain&apos;s
+                  email setup.
+                </p>
+              </div>
             </div>
           </div>
         </section>
@@ -407,19 +417,24 @@ export default function LandingPage() {
         {/* 8. Bottom CTA Band */}
         <section
           aria-label="Call to action"
-          className="border-t border-outline-subtle bg-surface px-4 py-16 sm:px-8"
+          className="border-t border-outline-subtle bg-surface-subtle px-4 py-12 sm:px-8 sm:py-16"
         >
           <div className="mx-auto flex max-w-3xl flex-col items-center gap-5 text-center">
-            <h2 className="text-[28px] font-bold tracking-[-0.25px] text-on-surface sm:text-[32px]">
-              Check your store domain in 15 seconds
-            </h2>
+            <div>
+              <h2 className="text-[28px] font-bold tracking-[-0.25px] text-on-surface sm:text-[32px]">
+                Ready to check your store domain?
+              </h2>
+              <p className="mt-2 text-[15px] text-on-surface-subtle">
+                Enter your domain to see the public email and security records.
+              </p>
+            </div>
+            <div className="w-full">
+              <DomainScanForm
+                inputId="footer-store-domain-input"
+                showQuickDomains={false}
+              />
+            </div>
             <div className="flex flex-wrap items-center justify-center gap-3">
-              <a
-                href="#hero-scanner"
-                className={getButtonClassName('primary', 'md')}
-              >
-                Scan a Domain
-              </a>
               <Link
                 href="/login"
                 className={getButtonClassName('secondary', 'md')}

@@ -1,7 +1,6 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Request, Response } from 'express';
-import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { RateLimitService } from '../../../infrastructure/rate-limit/rate-limit.service';
 import { RedisService } from '../../../infrastructure/redis/redis.service';
 import { InvalidMagicLinkError } from '../domain/auth.errors';
@@ -51,6 +50,7 @@ describe('Item 1: AuthService & AuthController verify rate limiting and OTP lock
 
     const repo: AuthRepositoryPort = {
       findUserIdByEmail: jest.fn().mockResolvedValue('user-1'),
+      findUserProfileById: jest.fn(),
       createMagicLinkToken: jest.fn().mockResolvedValue(undefined),
       consumeMagicLinkAndCreateSession: jest.fn((input) => {
         if (
@@ -109,7 +109,7 @@ describe('Item 1: AuthService & AuthController verify rate limiting and OTP lock
       repo,
     );
 
-    const controller = new AuthController(service, config, {} as PrismaService);
+    const controller = new AuthController(service, config);
 
     return { service, controller, activeChallenge };
   }

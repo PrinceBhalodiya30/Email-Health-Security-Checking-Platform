@@ -51,3 +51,9 @@ desktop.ini
 # docs
 /docs/
 /agents.md
+/.agent/
+/.agents/
+/.impeccable/
+/graphify-out/
+/.cursor/
+/.github/

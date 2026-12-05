@@ -22,7 +22,6 @@ import {
 } from '@nestjs/swagger';
 import { plainToInstance } from 'class-transformer';
 import { CookieOptions, Request, Response } from 'express';
-import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { AuthService } from '../application/auth.service';
 import {
   AuthCaptchaRequiredError,
@@ -60,7 +59,6 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly configService: ConfigService,
-    private readonly prisma: PrismaService,
   ) {}
 
   @Post('magic-link')
@@ -286,39 +284,20 @@ export class AuthController {
     summary: 'Get authenticated user and organisation memberships',
   })
   async me(@CurrentUser() ctx: AuthenticatedContext): Promise<AuthUserViewDto> {
-    const userRow = await this.prisma.users.findUniqueOrThrow({
-      where: { id: ctx.userId },
-      include: {
-        organisation_members: {
-          include: {
-            organisations: {
-              select: { id: true, name: true, deleted_at: true },
-            },
-          },
-        },
-      },
-    });
-
-    const memberships = userRow.organisation_members
-      .filter((m) => m.organisations.deleted_at === null)
-      .map((m) => ({
-        organisationId: m.organisation_id,
-        organisationName: m.organisations.name,
-        role: m.role,
-      }));
+    const user = await this.authService.getCurrentUserProfile(ctx.userId);
 
     return plainToInstance(
       AuthUserViewDto,
       {
-        id: userRow.id,
-        email: userRow.email,
-        name: userRow.name,
-        companyName: userRow.company_name,
-        platformRole: userRow.role,
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        companyName: user.companyName,
+        platformRole: user.role,
         activeOrganisationId: ctx.activeOrganisationId,
-        defaultOrganisationId: userRow.default_organisation_id,
-        emailVerifiedAt: userRow.email_verified_at?.toISOString() ?? null,
-        memberships,
+        defaultOrganisationId: user.defaultOrganisationId,
+        emailVerifiedAt: user.emailVerifiedAt?.toISOString() ?? null,
+        memberships: user.memberships,
       },
       { excludeExtraneousValues: true },
     );

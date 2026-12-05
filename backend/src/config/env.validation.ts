@@ -67,7 +67,7 @@ export class EnvironmentVariables {
   @Min(1)
   @Max(10000)
   @IsOptional()
-  PUBLIC_SCAN_RATE_LIMIT_PER_IP_PER_HOUR: number = 20;
+  PUBLIC_SCAN_RATE_LIMIT_PER_IP_PER_HOUR: number = 40;
 
   @Type(() => Number)
   @IsInt()

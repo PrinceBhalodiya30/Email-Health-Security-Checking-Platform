@@ -15,7 +15,13 @@ import {
   domainScanSchema,
 } from '@/lib/validations/scan';
 
-export function DomainScanForm() {
+export function DomainScanForm({
+  inputId = 'store-domain-input',
+  showQuickDomains = true,
+}: Readonly<{
+  inputId?: string;
+  showQuickDomains?: boolean;
+}>) {
   const router = useRouter();
   const mutation = useCreatePublicScanMutation();
   const [isNavigating, setIsNavigating] = useState(false);
@@ -58,7 +64,7 @@ export function DomainScanForm() {
         className="rounded-2xl border border-outline-subtle bg-surface p-3 shadow-sm sm:p-4"
       >
         <label
-          htmlFor="store-domain-input"
+          htmlFor={inputId}
           className="mb-1.5 block text-left text-[13px] font-semibold text-on-surface"
         >
           Store domain
@@ -70,7 +76,7 @@ export function DomainScanForm() {
               aria-hidden="true"
             />
             <input
-              id="store-domain-input"
+              id={inputId}
               type="text"
               placeholder="yourdomain.com"
               inputMode="url"
@@ -116,20 +122,22 @@ export function DomainScanForm() {
         )}
       </form>
 
-      <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 text-[13px] text-on-surface-muted">
-        <span>Try a real domain:</span>
-        {QUICK_TRY_DOMAINS.map((domain) => (
-          <DomainChip
-            key={domain}
-            onClick={() => {
-              setValue('domain', domain, { shouldValidate: true });
-            }}
-          >
-            <Zap className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-            <span>{domain}</span>
-          </DomainChip>
-        ))}
-      </div>
+      {showQuickDomains && (
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 text-[13px] text-on-surface-muted">
+          <span>Try a real domain:</span>
+          {QUICK_TRY_DOMAINS.map((domain) => (
+            <DomainChip
+              key={domain}
+              onClick={() => {
+                setValue('domain', domain, { shouldValidate: true });
+              }}
+            >
+              <Zap className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <span>{domain}</span>
+            </DomainChip>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -2,8 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { resolveIpHashSecret } from '../../../config/env.validation';
-import { DomainValidatorService } from '../../../common/domain/domain-validator.service';
-import { registrableDomain } from '../../../common/domain/registrable-domain';
+import {
+  DomainValidatorService,
+  HOSTED_ADDRESS_ERROR_MESSAGE,
+  InvalidDomainError,
+} from '../../../common/domain/domain-validator.service';
+import { resolveDomainInput } from '../../../common/domain/registrable-domain';
 import {
   CAPTCHA_VERIFIER,
   CaptchaVerifier,
@@ -63,12 +67,17 @@ export class CreatePublicScanUseCase {
   async execute(
     command: CreatePublicScanCommand,
   ): Promise<CreatePublicScanResult> {
-    const enteredDomain = this.domainValidator.validateAndNormalize(
+    const validatedDomain = this.domainValidator.validateAndNormalize(
       command.domain,
     );
+    const resolution = resolveDomainInput(validatedDomain);
+    if (resolution.isHostedAddress) {
+      throw new InvalidDomainError(HOSTED_ADDRESS_ERROR_MESSAGE);
+    }
+    const enteredDomain = resolution.entered;
     // Scan the registrable ("root") domain an administrator actually controls:
     // "www.shop.next.co.uk" is scanned as "next.co.uk".
-    const normalizedDomain = registrableDomain(enteredDomain) ?? enteredDomain;
+    const normalizedDomain = resolution.registrable ?? enteredDomain;
 
     const captchaResult = await this.captchaVerifier.verify(
       command.captchaToken,
@@ -85,7 +94,7 @@ export class CreatePublicScanUseCase {
 
     const ipLimit = this.configService.get<number>(
       'PUBLIC_SCAN_RATE_LIMIT_PER_IP_PER_HOUR',
-      20,
+      40,
     );
     const ipRate = await this.rateLimitService.consume(
       `ratelimit:public_scan:ip:${requesterIpHash}`,

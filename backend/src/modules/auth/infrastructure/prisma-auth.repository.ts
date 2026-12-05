@@ -6,6 +6,7 @@ import { InvalidMagicLinkError } from '../domain/auth.errors';
 import {
   ActiveSessionRecord,
   AuthAuditInput,
+  AuthenticatedUserProfileRecord,
   AuthRepositoryPort,
   AuthUserRecord,
   ConsumeMagicLinkInput,
@@ -37,6 +38,33 @@ function mapUserRow(row: {
   };
 }
 
+type UserProfileWithMemberships = Prisma.usersGetPayload<{
+  include: {
+    organisation_members: {
+      include: {
+        organisations: {
+          select: { id: true; name: true; deleted_at: true };
+        };
+      };
+    };
+  };
+}>;
+
+function mapUserProfileRow(
+  row: UserProfileWithMemberships,
+): AuthenticatedUserProfileRecord {
+  return {
+    ...mapUserRow(row),
+    memberships: row.organisation_members
+      .filter((membership) => membership.organisations.deleted_at === null)
+      .map((membership) => ({
+        organisationId: membership.organisation_id,
+        organisationName: membership.organisations.name,
+        role: membership.role,
+      })),
+  };
+}
+
 @Injectable()
 export class PrismaAuthRepository implements AuthRepositoryPort {
   constructor(
@@ -59,6 +87,25 @@ export class PrismaAuthRepository implements AuthRepositoryPort {
       select: { id: true },
     });
     return user?.id ?? null;
+  }
+
+  async findUserProfileById(
+    userId: string,
+  ): Promise<AuthenticatedUserProfileRecord> {
+    const row = await this.prisma.users.findUniqueOrThrow({
+      where: { id: userId },
+      include: {
+        organisation_members: {
+          include: {
+            organisations: {
+              select: { id: true, name: true, deleted_at: true },
+            },
+          },
+        },
+      },
+    });
+
+    return mapUserProfileRow(row);
   }
 
   async createMagicLinkToken(input: CreateMagicLinkTokenInput): Promise<void> {

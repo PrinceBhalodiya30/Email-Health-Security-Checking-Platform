@@ -8,7 +8,6 @@ import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AllExceptionsFilter } from '../../../common/filters/all-exceptions.filter';
-import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { QueueHealthService } from '../../../infrastructure/queue/queue-health.service';
 import { AdminService } from '../../admin/application/admin.service';
 import { AdminController } from '../../admin/presentation/admin.controller';
@@ -116,7 +115,6 @@ describe('Item 6: UUID route parameter validation & OAuth callback DTO', () => {
           provide: ConfigService,
           useValue: { get: jest.fn((_k: string, d?: unknown) => d) },
         },
-        { provide: PrismaService, useValue: {} },
       ],
     })
       .overrideGuard(AuthGuard)

@@ -1,5 +1,9 @@
 import { ConfigService } from '@nestjs/config';
-import { DomainValidatorService } from '../../../common/domain/domain-validator.service';
+import {
+  DomainValidatorService,
+  HOSTED_ADDRESS_ERROR_MESSAGE,
+  InvalidDomainError,
+} from '../../../common/domain/domain-validator.service';
 import { CaptchaVerifier } from '../../../infrastructure/rate-limit/captcha-verifier.interface';
 import { RateLimitService } from '../../../infrastructure/rate-limit/rate-limit.service';
 import {
@@ -21,7 +25,7 @@ import { GetPublicScanStatusUseCase } from './get-public-scan-status.use-case';
 describe('Public Scans Use Cases', () => {
   const baseConfig: Record<string, unknown> = {
     IP_HASH_SECRET: 'test-secret',
-    PUBLIC_SCAN_RATE_LIMIT_PER_IP_PER_HOUR: 20,
+    PUBLIC_SCAN_RATE_LIMIT_PER_IP_PER_HOUR: 40,
     PUBLIC_SCAN_RATE_LIMIT_PER_DOMAIN_PER_HOUR: 10,
     PUBLIC_SCAN_MAX_CONCURRENT_SCANS: 5,
     PUBLIC_SCAN_TTL_HOURS: 72,
@@ -158,6 +162,31 @@ describe('Public Scans Use Cases', () => {
     );
     expect(result.domain).toBe('next.co.uk');
     expect(result.enteredDomain).toBe('www.shop.next.co.uk');
+  });
+
+  it('rejects private-suffix hosted addresses before creating or enqueueing a scan', async () => {
+    const { repo, createAnonymousScan } = makeRepo();
+    const enqueueScan = jest
+      .fn<Promise<void>, [unknown]>()
+      .mockResolvedValue(undefined);
+    const useCase = new CreatePublicScanUseCase(
+      new DomainValidatorService(),
+      makeRateLimit(true),
+      configService,
+      captchaVerifier,
+      repo,
+      { enqueueScan },
+    );
+
+    await expect(
+      useCase.execute({
+        domain: 'shop.myshopify.com',
+        clientIp: '203.0.113.10',
+      }),
+    ).rejects.toThrow(new InvalidDomainError(HOSTED_ADDRESS_ERROR_MESSAGE));
+
+    expect(createAnonymousScan).not.toHaveBeenCalled();
+    expect(enqueueScan).not.toHaveBeenCalled();
   });
 
   it('marks scan FAILED when queue submission fails', async () => {

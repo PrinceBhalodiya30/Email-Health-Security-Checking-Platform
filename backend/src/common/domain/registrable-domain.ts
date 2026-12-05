@@ -40,6 +40,27 @@ export function registrableDomain(host: string): string | null {
   return getDomain(normalized, { allowPrivateDomains: false }) ?? null;
 }
 
+export function resolveDomainInput(host: string): {
+  registrable: string | null;
+  entered: string;
+  wasReduced: boolean;
+  isHostedAddress: boolean;
+} {
+  const entered = normalizeHost(host);
+  const registrable =
+    getDomain(entered, { allowPrivateDomains: false }) ?? null;
+  const parsedWithPrivateSuffixes = parse(entered, {
+    allowPrivateDomains: true,
+  });
+
+  return {
+    registrable,
+    entered,
+    wasReduced: registrable !== null && entered !== registrable,
+    isHostedAddress: parsedWithPrivateSuffixes.isPrivate === true,
+  };
+}
+
 /**
  * True when `host` is already the registrable domain, or when no registrable
  * domain can be determined (in which case the name is treated as the root and

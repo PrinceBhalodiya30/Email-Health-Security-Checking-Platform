@@ -142,6 +142,7 @@ describe('Phase 7 Auth Services & Guards', () => {
 
       const repo: AuthRepositoryPort = {
         findUserIdByEmail: jest.fn().mockResolvedValue(null),
+        findUserProfileById: jest.fn(),
         createMagicLinkToken: createMagicLinkMock,
         consumeMagicLinkAndCreateSession: jest.fn(),
         loginWithGoogleOAuth: jest.fn(),
@@ -211,6 +212,35 @@ describe('Phase 7 Auth Services & Guards', () => {
       expect(stored.otpHash).toMatch(/^[0-9a-f]{64}$/);
       expect(stored.purpose).toBe('LOGIN');
       expect(sendEmailMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('loads the current user profile and memberships through the repository', async () => {
+      const profile = {
+        id: 'user-1',
+        email: 'seller@example.com',
+        name: 'Seller',
+        companyName: null,
+        role: 'USER' as const,
+        defaultOrganisationId: 'org-1',
+        emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+        lastLoginAt: null,
+        memberships: [
+          {
+            organisationId: 'org-1',
+            organisationName: 'Seller Org',
+            role: 'OWNER',
+          },
+        ],
+      };
+      const findUserProfileById = jest.fn().mockResolvedValue(profile);
+      const { service } = buildService({
+        repo: { findUserProfileById },
+      });
+
+      await expect(service.getCurrentUserProfile('user-1')).resolves.toEqual(
+        profile,
+      );
+      expect(findUserProfileById).toHaveBeenCalledWith('user-1');
     });
 
     it('enforces rate limits and surfaces NOT_CONFIGURED when production email is missing', async () => {
